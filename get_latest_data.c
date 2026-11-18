@@ -247,7 +247,9 @@ int query(const HttpClient *client, Measurement *measurement) {
     }
 
     JsonObject item = json_get_array_s(&root->object, "Items")->items[0].object;
-    // TODO concert stringview to cstr for functions like strtof
+    // TODO convert stringview to cstr for functions like strtof
+    // TODO arenas could init themselves and grow
+    // TODO replace append functions with macro again and assert not OOM
     // TODO better json arena creation
     // TODO make this lambda properly
 

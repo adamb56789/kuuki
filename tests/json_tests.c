@@ -192,41 +192,41 @@ static void test_json_lexer_simple_tokens() {
     StringView sv = sv_on_cstr(text);
     Token t;
 
-    enum JsonError err = json_lex_next_token(&arena, &t, &sv);
+    enum JsonError err = json_lex_token(&arena, &t, &sv);
     assert(err == JSON_OK);
     assert(t.kind == JSON_KIND_BEGIN_ARRAY);
 
-    err = json_lex_next_token(&arena, &t, &sv);
+    err = json_lex_token(&arena, &t, &sv);
     assert(err == JSON_OK);
     assert(t.kind == JSON_KIND_END_ARRAY);
 
-    err = json_lex_next_token(&arena, &t, &sv);
+    err = json_lex_token(&arena, &t, &sv);
     assert(err == JSON_OK);
     assert(t.kind == JSON_KIND_BEGIN_OBJECT);
 
-    err = json_lex_next_token(&arena, &t, &sv);
+    err = json_lex_token(&arena, &t, &sv);
     assert(err == JSON_OK);
     assert(t.kind == JSON_KIND_END_OBJECT);
 
-    err = json_lex_next_token(&arena, &t, &sv);
+    err = json_lex_token(&arena, &t, &sv);
     assert(err == JSON_OK);
     assert(t.kind == JSON_KIND_NAME_SEPARATOR);
 
-    err = json_lex_next_token(&arena, &t, &sv);
+    err = json_lex_token(&arena, &t, &sv);
     assert(err == JSON_OK);
     assert(t.kind == JSON_KIND_VALUE_SEPARATOR);
 
-    err = json_lex_next_token(&arena, &t, &sv);
+    err = json_lex_token(&arena, &t, &sv);
     assert(err == JSON_OK);
     assert(t.kind == JSON_KIND_BOOLEAN);
     assert(t.boolean == true);
 
-    err = json_lex_next_token(&arena, &t, &sv);
+    err = json_lex_token(&arena, &t, &sv);
     assert(err == JSON_OK);
     assert(t.kind == JSON_KIND_BOOLEAN);
     assert(t.boolean == false);
 
-    err = json_lex_next_token(&arena, &t, &sv);
+    err = json_lex_token(&arena, &t, &sv);
     assert(err == JSON_OK);
     assert(t.kind == JSON_KIND_NULL);
 }
@@ -263,7 +263,7 @@ static void test_json_lexer_numbers() {
         struct TestCaseSuccess test = success_cases[i];
         StringView sv = sv_on_cstr(test.string);
         Token t;
-        const enum JsonError err = json_lex_next_number(&t, &sv);
+        const enum JsonError err = json_lex_number(&t, &sv);
         assert(err == JSON_OK);
         assert(t.kind == JSON_KIND_NUMBER);
         assert(t.number == test.expected_number);
@@ -302,7 +302,7 @@ static void test_json_lexer_numbers() {
     for (int i = 0; i < sizeof(fail_cases) / sizeof(*fail_cases); ++i) {
         StringView sv = sv_on_cstr(fail_cases[i]);
         Token t;
-        const enum JsonError err = json_lex_next_number(&t, &sv);
+        const enum JsonError err = json_lex_number(&t, &sv);
         assert(err == JSONE_PARSE_CHARACTER_UNEXPECTED);
     }
 }
@@ -346,7 +346,7 @@ static void test_json_lexer_strings() {
     for (int i = 0; i < sizeof(success_cases) / sizeof(*success_cases); ++i) {
         StringView sv = sv_on_cstr(success_cases[i].string);
         Token t;
-        const enum JsonError err = json_lex_next_string(&arena, &t, &sv);
+        const enum JsonError err = json_lex_string(&arena, &t, &sv);
         if (err != JSON_OK) {
             LOG_ERROR(SV_FMT ": %s", SV_ARG(sv), error_get_message(err));
             assert(err == JSON_OK);
@@ -387,7 +387,7 @@ static void test_json_lexer_strings() {
     for (int i = 0; i < sizeof(fail_cases) / sizeof(*fail_cases); ++i) {
         StringView sv = sv_on_cstr(fail_cases[i].string);
         Token t;
-        const enum JsonError err = json_lex_next_string(&arena, &t, &sv);
+        const enum JsonError err = json_lex_string(&arena, &t, &sv);
         if (fail_cases[i].expected != err) {
             LOG_ERROR("For string %s expected '%s' but got %s", fail_cases[i].string,
                       error_get_message(fail_cases[i].expected), error_get_message(err));
@@ -403,7 +403,7 @@ static void test_json_lexer_strings() {
         sb_append_char(&sb, 0);
         StringView sv = sb_complete_and_release_arena(&sb);
         Token t;
-        const enum JsonError err = json_lex_next_string(&arena, &t, &sv);
+        const enum JsonError err = json_lex_string(&arena, &t, &sv);
         assert(err == JSONE_PARSE_UTF8_INVALID);
     }
 

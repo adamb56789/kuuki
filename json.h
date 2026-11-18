@@ -240,7 +240,7 @@ enum JsonError json_obj_add_string(JsonArena *arena, JsonObject *object, const c
 
 // ==================== Lexing JSON ====================
 
-static enum JsonError json_lex_next_number(Token *token, StringView *sv) {
+static enum JsonError json_lex_number(Token *token, StringView *sv) {
     enum State {
         START,
         AFTER_MINUS,
@@ -428,7 +428,7 @@ static enum JsonError convert_four_hex_digits(uint16_t *dest, const StringView s
     return JSON_OK;
 }
 
-static enum JsonError json_lex_next_string(Arena *string_arena, Token *token, StringView *sv) {
+static enum JsonError json_lex_string(Arena *string_arena, Token *token, StringView *sv) {
     if (sv->length < 0 || *sv->chars != '"') return JSONE_PARSE_CHARACTER_UNEXPECTED;
     sv_chop_left(sv, 1);
 
@@ -532,7 +532,7 @@ defer:
     return err;
 }
 
-static enum JsonError json_lex_next_token(Arena *string_arena, Token *token, StringView *sv) {
+static enum JsonError json_lex_token(Arena *string_arena, Token *token, StringView *sv) {
     while (sv->length > 0) {
         const uint8_t c = *sv->chars;
         switch (c) {
@@ -561,7 +561,7 @@ static enum JsonError json_lex_next_token(Arena *string_arena, Token *token, Str
                 sv_chop_left(sv, 1);
                 return JSON_OK;
             case '"':
-                return json_lex_next_string(string_arena, token, sv);
+                return json_lex_string(string_arena, token, sv);
             case 't':
                 if (sv->length >= 4 && memcmp(sv->chars, "true", 4) == 0) {
                     *token = (Token){JSON_KIND_BOOLEAN, .boolean = true};
@@ -587,7 +587,7 @@ static enum JsonError json_lex_next_token(Arena *string_arena, Token *token, Str
                 if (isspace(c)) {
                     sv_chop_left(sv, 1);
                 } else if (isdigit(c) || c == '-') {
-                    return json_lex_next_number(token, sv);
+                    return json_lex_number(token, sv);
                 } else {
                     return JSONE_PARSE_CHARACTER_UNEXPECTED;
                 }
@@ -615,7 +615,7 @@ static enum JsonError json_parse_value(const JsonParserState parser, JsonValue *
             bool first = true;
             while (1) {
                 Token element_token;
-                JSON_TRY(json_lex_next_token(&parser.arena->strings, &element_token, parser.json_sv));
+                JSON_TRY(json_lex_token(&parser.arena->strings, &element_token, parser.json_sv));
 
                 if (element_token.kind == JSON_KIND_END_ARRAY) {
                     // Empty array
@@ -629,7 +629,7 @@ static enum JsonError json_parse_value(const JsonParserState parser, JsonValue *
                 if (!json_array_append(&parser.arena->structure, &array, element_value)) return JSON_ARENA_FULL;
 
                 Token seperator_token;
-                JSON_TRY(json_lex_next_token(&parser.arena->strings, &seperator_token, parser.json_sv));
+                JSON_TRY(json_lex_token(&parser.arena->strings, &seperator_token, parser.json_sv));
 
                 if (seperator_token.kind == JSON_KIND_END_ARRAY) break;
                 if (seperator_token.kind != JSON_KIND_VALUE_SEPARATOR) { return JSONE_PARSE_ARRAY_SEPARATOR_MISSING; }
@@ -642,7 +642,7 @@ static enum JsonError json_parse_value(const JsonParserState parser, JsonValue *
             bool first = true;
             while (1) {
                 Token name_token;
-                JSON_TRY(json_lex_next_token(&parser.arena->strings, &name_token, parser.json_sv));
+                JSON_TRY(json_lex_token(&parser.arena->strings, &name_token, parser.json_sv));
 
                 if (name_token.kind == JSON_KIND_END_OBJECT) {
                     // Empty object
@@ -654,20 +654,20 @@ static enum JsonError json_parse_value(const JsonParserState parser, JsonValue *
                 if (name_token.kind != JSON_KIND_STRING) { return JSONE_PARSE_OBJECT_NAME_MISSING; }
 
                 Token name_seperator_token;
-                JSON_TRY(json_lex_next_token(&parser.arena->strings, &name_seperator_token, parser.json_sv));
+                JSON_TRY(json_lex_token(&parser.arena->strings, &name_seperator_token, parser.json_sv));
                 if (name_seperator_token.kind != JSON_KIND_NAME_SEPARATOR) {
                     return JSONE_PARSE_NAME_SEPARATOR_MISSING;
                 }
 
                 Token member_token;
-                JSON_TRY(json_lex_next_token(&parser.arena->strings, &member_token, parser.json_sv));
+                JSON_TRY(json_lex_token(&parser.arena->strings, &member_token, parser.json_sv));
 
                 JsonValue member_value;
                 JSON_TRY(json_parse_value(parser, &member_value, &member_token, depth + 1));
                 JSON_TRY(json_obj_add_with_sv(parser.arena, &object, name_token.string, member_value));
 
                 Token value_seperator_token;
-                JSON_TRY(json_lex_next_token(&parser.arena->strings, &value_seperator_token, parser.json_sv));
+                JSON_TRY(json_lex_token(&parser.arena->strings, &value_seperator_token, parser.json_sv));
 
                 if (value_seperator_token.kind == JSON_KIND_END_OBJECT) break;
                 if (value_seperator_token.kind != JSON_KIND_VALUE_SEPARATOR) {
@@ -709,7 +709,7 @@ enum JsonError json_parse(JsonArena *arena, JsonValue **result, StringView *erro
 
     Token token;
     {
-        const enum JsonError err = json_lex_next_token(&parser.arena->strings, &token, parser.json_sv);
+        const enum JsonError err = json_lex_token(&parser.arena->strings, &token, parser.json_sv);
         if (err != JSON_OK) return json_parser_handle_error(parser, error_message, err);
     }
 
