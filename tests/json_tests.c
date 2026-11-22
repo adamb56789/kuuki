@@ -61,8 +61,7 @@ static const char *TEST_JSON_STRING = JSON_STR({"60":60,"61":61,"62":62,"63":63,
 // clang-format on
 
 static void test_json_build_generate() {
-    JsonArena arena;
-    json_arena_create(&arena, 1024 * 1024, 1024 * 1024);
+    JsonArena arena = json_arena_create(1024 * 1024, 1024 * 1024);
 
     JsonValue root_val = json_object((JsonObject){0});
     JsonObject *root_obj = &root_val.object;
@@ -75,22 +74,21 @@ static void test_json_build_generate() {
     }
 
     JsonArray array = {0};
-    json_array_append(&arena.structure, &array, json_bool(true));
-    json_array_append(&arena.structure, &array, json_bool(false));
-    json_array_append(&arena.structure, &array, json_null());
-    json_array_append(&arena.structure, &array, json_number(3.141592653589793238462643383279));
-    json_array_append(&arena.structure, &array,
-                      json_number(-3141592653589793238462643383279.141592653589793238462643383279));
+    DA_APPEND(&arena.structure, &array, json_bool(true));
+    DA_APPEND(&arena.structure, &array, json_bool(false));
+    DA_APPEND(&arena.structure, &array, json_null());
+    DA_APPEND(&arena.structure, &array, json_number(3.141592653589793238462643383279));
+    DA_APPEND(&arena.structure, &array, json_number(-3141592653589793238462643383279.141592653589793238462643383279));
 
-    json_array_append(&arena.structure, &array, json_object((JsonObject){0}));
+    DA_APPEND(&arena.structure, &array, json_object((JsonObject){0}));
 
     JsonArray array_of_array = {0};
     const JsonArray empty_array = {0};
-    json_array_append(&arena.structure, &array_of_array, json_array(empty_array));
-    json_array_append(&arena.structure, &array, json_array(array_of_array));
+    DA_APPEND(&arena.structure, &array_of_array, json_array(empty_array));
+    DA_APPEND(&arena.structure, &array, json_array(array_of_array));
 
     const StringView abc = cstr_copy_to_arena(&arena.strings, "abc");
-    json_array_append(&arena.structure, &array, json_string(abc));
+    DA_APPEND(&arena.structure, &array, json_string(abc));
 
     json_obj_add(&arena, root_obj, "array", json_array(array));
 
@@ -411,8 +409,7 @@ static void test_json_lexer_strings() {
 }
 
 static void test_json_parse() {
-    JsonArena arena;
-    json_arena_create(&arena, 1024 * 1024, 1024 * 1024);
+    JsonArena arena = json_arena_create(1024 * 1024, 1024 * 1024);
 
     JsonValue *v;
     StringView error_message = {0};
@@ -505,8 +502,7 @@ static void test_json_parse() {
 }
 
 static void test_json_parse_errors() {
-    JsonArena arena;
-    json_arena_create(&arena, 1024 * 1024, 1024 * 1024);
+    JsonArena arena = json_arena_create(1024 * 1024, 1024 * 1024);
 
     JsonValue *v;
     StringView error_message = {0};
@@ -569,8 +565,7 @@ static void test_json_parse_twitter(const int test_runs) {
     const MemMapFile file = open_mem_map_file("../test_files/twitter.json");
     assert(file.data);
 
-    JsonArena arena;
-    json_arena_create(&arena, 2 * 1024 * 1024, 1024 * 1024);
+    JsonArena arena = json_arena_create(2 * 1024 * 1024, 1024 * 1024);
 
     JsonValue *json_value;
     StringView error_message = {0};

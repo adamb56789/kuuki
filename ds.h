@@ -8,6 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef ARENA_ASSERT
+#define ARENA_ASSERT(x) assert(x)
+#endif
+
 typedef struct Arena {
     void *data;
     size_t alignment;
@@ -21,30 +25,16 @@ void arena_clear(Arena *arena);
 void *arena_alloc(Arena *arena, size_t size);
 void *arena_realloc(Arena *arena, void *old_ptr, size_t old_size, size_t new_size);
 
-#define DEFINE_DA_TYPE(array_type, item_type, function_name) \
-    typedef struct array_type {                              \
-        item_type *items;                                    \
-        size_t count;                                        \
-        size_t capacity;                                     \
-    } array_type;                                            \
-                                                             \
-    array_type *function_name(Arena *arena, array_type *da, const item_type value)
-
-#define IMPLEMENT_DA_APPEND(function_name, array_type, item_type)                                                    \
-    array_type *function_name(Arena *arena, array_type *da, const item_type value) {                                 \
-        if (da->count >= da->capacity) {                                                                             \
-            const size_t new_capacity = da->capacity == 0 ? 1 : da->capacity * 2;                                    \
-                                                                                                                     \
-            void *new_elements =                                                                                     \
-                arena_realloc(arena, da->items, da->capacity * sizeof(item_type), new_capacity * sizeof(item_type)); \
-            if (!new_elements) return NULL;                                                                          \
-            da->items = new_elements;                                                                                \
-            da->capacity = new_capacity;                                                                             \
-        }                                                                                                            \
-                                                                                                                     \
-        da->items[da->count++] = value;                                                                              \
-        return da;                                                                                                   \
-    }
+#define DA_APPEND(arena, da, value)                                                                \
+    do {                                                                                           \
+        if ((da)->count >= (da)->capacity) {                                                       \
+            const size_t new_capacity = (da)->capacity == 0 ? 1 : (da)->capacity * 2;              \
+            (da)->items = arena_realloc(arena, (da)->items, (da)->capacity * sizeof(*(da)->items), \
+                                        new_capacity * sizeof(*(da)->items));                      \
+            (da)->capacity = new_capacity;                                                         \
+        }                                                                                          \
+        (da)->items[(da)->count++] = (value);                                                      \
+    } while (0)
 
 typedef struct StringView {
     size_t length;
@@ -82,10 +72,10 @@ StringBuilder *sb_append_formatted(StringBuilder *sb, const char *format, ...) _
 static size_t align_up(const size_t x, const size_t alignment) { return x + (alignment - 1) & ~(alignment - 1); }
 
 Arena arena_create(const size_t capacity, const size_t alignment) {
-    assert(__builtin_popcountll(alignment) == 1);
+    ARENA_ASSERT(__builtin_popcountll(alignment) == 1);
     void *data = aligned_alloc(alignment, align_up(capacity, alignment));
 
-    if (!data) return (Arena){0};
+    ARENA_ASSERT(data);
 
     return (Arena){data, alignment, 0, capacity};
 }
@@ -100,12 +90,10 @@ void arena_clear(Arena *arena) { arena->used = 0; }
 void *arena_alloc(Arena *arena, const size_t size) {
     const size_t offset = align_up(arena->used, arena->alignment);
 
-    if (offset > arena->capacity || size > arena->capacity - offset) { return NULL; }
+    ARENA_ASSERT(offset <= arena->capacity && size <= arena->capacity - offset);
 
-    void *ptr = arena->data + offset;
     arena->used = offset + size;
-
-    return ptr;
+    return arena->data + offset;
 }
 
 void *arena_realloc(Arena *arena, void *old_ptr, const size_t old_size, const size_t new_size) {
@@ -119,11 +107,11 @@ void *arena_realloc(Arena *arena, void *old_ptr, const size_t old_size, const si
 
     const size_t offset = align_up(arena->used, arena->alignment);
 
-    if (offset > arena->capacity || new_size > arena->capacity - offset) return NULL;
+    ARENA_ASSERT(offset <= arena->capacity && new_size <= arena->capacity - offset);
 
-    void *new_ptr = arena->data + offset;
     arena->used = offset + new_size;
 
+    void *new_ptr = arena->data + offset;
     memcpy(new_ptr, old_ptr, old_size);
     return new_ptr;
 }
@@ -140,7 +128,6 @@ StringView sv_slice(const StringView sv, size_t start, size_t end) {
 StringView sv_copy_to_arena(Arena *arena, const StringView sv) {
     StringView dest = {0};
     dest.chars = arena_alloc(arena, sv.length);
-    if (!dest.chars) return dest;
     memcpy(dest.chars, sv.chars, sv.length);
     dest.length = sv.length;
     return dest;
@@ -161,12 +148,8 @@ StringView sv_create_formatted(Arena *string_arena, const char *format, ...) {
     va_end(args_copy);
 
     dest.chars = arena_alloc(string_arena, len + 1);
-    if (!dest.chars) {
-        va_end(args);
-        return dest;
-    }
-
     vsnprintf(dest.chars, len + 1, format, args);
+
     va_end(args);
 
     dest.length = len;
@@ -214,13 +197,13 @@ StringView sb_complete_and_release_arena(StringBuilder *sb) {
 }
 
 StringBuilder *sb_append_char(StringBuilder *sb, const char c) {
-    if (sb->length >= sb->capacity) return NULL;
+    ARENA_ASSERT(sb->length < sb->capacity);
     sb->chars[sb->length++] = c;
     return sb;
 }
 
 StringBuilder *sb_append_sv(StringBuilder *sb, const StringView sv) {
-    if (sb->length + sv.length > sb->capacity) return NULL;
+    ARENA_ASSERT(sb->length + sv.length <= sb->capacity);
     memcpy(sb->chars + sb->length, sv.chars, sv.length);
     sb->length += sv.length;
     return sb;
@@ -235,7 +218,7 @@ StringBuilder *sb_append_formatted(StringBuilder *sb, const char *format, ...) {
     va_end(args_copy);
 
     // We need space for the null-terminator produced by printf
-    if (sb->length + len + 1 > sb->capacity) return NULL;
+    ARENA_ASSERT(sb->length + len + 1 <= sb->capacity);
 
     vsnprintf(sb->chars + sb->length, len + 1, format, args);
     va_end(args);

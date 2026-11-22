@@ -234,8 +234,7 @@ int query(const HttpClient *client, Measurement *measurement) {
         return 1;
     }
 
-    JsonArena json_arena;
-    json_arena_create(&json_arena, 2024, 1024);
+    JsonArena json_arena = json_arena_create(2024, 1024);
     JsonValue *root;
     StringView json_err_msg;
     const enum JsonError json_err =
@@ -246,24 +245,22 @@ int query(const HttpClient *client, Measurement *measurement) {
         return 1;
     }
 
-    JsonObject item = json_get_array_s(&root->object, "Items")->items[0].object;
-    // TODO convert stringview to cstr for functions like strtof
-    // TODO arenas could init themselves and grow
-    // TODO replace append functions with macro again and assert not OOM
+    const JsonObject item = json_get_array_s(&root->object, "Items")->items[0].object;
     // TODO better json arena creation
     // TODO make this lambda properly
 
-    char *humidity = strstr(response.data, "humidity");
-    char *temperature = strstr(response.data, "temperature");
-    char *timestamp_str = strstr(response.data, "time");
-    if (!humidity || !temperature || !timestamp_str) {
+    const StringView *humidity = json_get_string_s(json_get_object_s(&item, "humidity"), "N");
+    const StringView *temperature = json_get_string_s(json_get_object_s(&item, "temperature"), "N");
+    const StringView *timestamp = json_get_string_s(json_get_object_s(&item, "time"), "N");
+
+    if (!humidity || !temperature || !timestamp) {
         LOG_ERROR("Found no data for device_id: picotherm/1");
         return 1;
     }
 
-    measurement->humidity = strtof(humidity + 16, NULL);
-    measurement->temperature = strtof(temperature + 19, NULL);
-    measurement->timestamp_ms = strtol(timestamp_str + 12, NULL, 10);
+    measurement->humidity = strtof(humidity->chars, NULL);
+    measurement->temperature = strtof(temperature->chars, NULL);
+    measurement->timestamp_ms = strtol(timestamp->chars, NULL, 10);
     return 0;
 }
 

@@ -10,8 +10,6 @@
 
 enum JsonError {
     JSON_OK = 0,
-    JSON_OOM,
-    JSON_ARENA_FULL,
     JSONE_GEN_NUM_INVALID,
     JSONE_GEN_DEPTH_LIMIT_EXCEEDED,
     JSONE_GEN_UTF8_INVALID,
@@ -40,8 +38,17 @@ typedef struct {
 typedef struct JsonValue JsonValue;
 typedef struct JsonMember JsonMember;
 
-DEFINE_DA_TYPE(JsonObject, JsonMember, json_object_append);
-DEFINE_DA_TYPE(JsonArray, JsonValue, json_array_append);
+typedef struct JsonObject {
+    JsonMember *items;
+    size_t count;
+    size_t capacity;
+} JsonObject;
+
+typedef struct JsonArray {
+    JsonValue *items;
+    size_t count;
+    size_t capacity;
+} JsonArray;
 
 struct JsonValue {
     enum JsonType type;
@@ -91,16 +98,16 @@ char *error_get_message(enum JsonError err);
 // ==================== Creating JSON structures ====================
 
 void json_arena_destroy(JsonArena *arena);
-enum JsonError json_arena_create(JsonArena *arena, size_t structure_size, size_t strings_size);
+JsonArena json_arena_create(size_t structure_size, size_t strings_size);
 JsonValue json_object(JsonObject object);
 JsonValue json_array(JsonArray array);
 JsonValue json_string(StringView string);
 JsonValue json_number(double number);
 JsonValue json_bool(bool boolean);
 JsonValue json_null();
-enum JsonError json_obj_add_with_sv(JsonArena *arena, JsonObject *object, StringView name_sv, JsonValue value);
-enum JsonError json_obj_add(JsonArena *arena, JsonObject *object, const char *name, JsonValue value);
-enum JsonError json_obj_add_string(JsonArena *arena, JsonObject *object, const char *name, const char *value);
+void json_obj_add_with_cloned_name_sv(JsonArena *arena, JsonObject *object, StringView name_sv, JsonValue value);
+void json_obj_add(JsonArena *arena, JsonObject *object, const char *name, JsonValue value);
+void json_obj_add_string(JsonArena *arena, JsonObject *object, const char *name, const char *value);
 
 // ==================== Accessing JSON structures ====================
 
@@ -129,10 +136,6 @@ char *error_get_message(const enum JsonError err) {
     switch (err) {
         case JSON_OK:
             return "OK";
-        case JSON_OOM:
-            return "malloc failed";
-        case JSON_ARENA_FULL:
-            return "not enough space in arena";
         case JSONE_GEN_NUM_INVALID:
             return "infinity or NaN cannot be serialized";
         case JSONE_GEN_DEPTH_LIMIT_EXCEEDED:
@@ -172,9 +175,9 @@ char *error_get_message(const enum JsonError err) {
 
 // ==================== General macros ====================
 
-#define JSON_TRY(expr)                         \
-    do {                                       \
-        enum JsonError try_err = (expr);       \
+#define JSON_TRY(expr)                              \
+    do {                                            \
+        enum JsonError try_err = (expr);            \
         if (try_err != JSON_OK) { return try_err; } \
     } while (0)
 
@@ -184,9 +187,9 @@ char *error_get_message(const enum JsonError err) {
         goto defer;      \
     } while (0)
 
-#define JSON_TRY_OR_DEFER(expr)        \
-    do {                               \
-        err = (expr);                  \
+#define JSON_TRY_OR_DEFER(expr)             \
+    do {                                    \
+        err = (expr);                       \
         if (err != JSON_OK) { goto defer; } \
     } while (0)
 
@@ -197,17 +200,11 @@ void json_arena_destroy(JsonArena *arena) {
     arena_destroy(&arena->strings);
 }
 
-enum JsonError json_arena_create(JsonArena *arena, const size_t structure_size, const size_t strings_size) {
-    *arena = (JsonArena){0};
-    arena->structure = arena_create(structure_size, 8);
-    if (!arena->structure.data) return JSON_OOM;
-
-    arena->strings = arena_create(strings_size, 1);
-    if (!arena->strings.data) {
-        json_arena_destroy(arena);
-        return JSON_OOM;
-    }
-    return JSON_OK;
+JsonArena json_arena_create(const size_t structure_size, const size_t strings_size) {
+    JsonArena arena = (JsonArena){0};
+    arena.structure = arena_create(structure_size, 8);
+    arena.strings = arena_create(strings_size, 1);
+    return arena;
 }
 
 JsonValue json_object(const JsonObject object) { return (JsonValue){JSON_OBJECT, .object = object}; }
@@ -217,25 +214,20 @@ JsonValue json_number(const double number) { return (JsonValue){JSON_NUMBER, .nu
 JsonValue json_bool(const bool boolean) { return (JsonValue){JSON_BOOLEAN, .boolean = boolean}; }
 JsonValue json_null() { return (JsonValue){JSON_NULL}; }
 
-IMPLEMENT_DA_APPEND(json_object_append, JsonObject, JsonMember)
-IMPLEMENT_DA_APPEND(json_array_append, JsonArray, JsonValue)
-
-enum JsonError json_obj_add_with_sv(JsonArena *arena, JsonObject *object, const StringView name_sv,
-                                    const JsonValue value) {
+void json_obj_add_with_cloned_name_sv(JsonArena *arena, JsonObject *object, const StringView name_sv,
+                                      const JsonValue value) {
     // We take an SV for the name, but we want to store the entire JSON together in the arena with ownership of it.
-    const StringView name = sv_copy_to_arena(&arena->strings, name_sv);
-    if (!name.chars) return JSON_ARENA_FULL;
-
-    return json_object_append(&arena->structure, object, (JsonMember){name, value}) ? JSON_OK : JSON_ARENA_FULL;
+    const JsonMember member = {sv_copy_to_arena(&arena->strings, name_sv), value};
+    DA_APPEND(&arena->structure, object, member);
 }
 
-enum JsonError json_obj_add(JsonArena *arena, JsonObject *object, const char *name, const JsonValue value) {
-    return json_obj_add_with_sv(arena, object, sv_on_cstr(name), value);
+void json_obj_add(JsonArena *arena, JsonObject *object, const char *name, const JsonValue value) {
+    json_obj_add_with_cloned_name_sv(arena, object, sv_on_cstr(name), value);
 }
 
-enum JsonError json_obj_add_string(JsonArena *arena, JsonObject *object, const char *name, const char *value) {
+void json_obj_add_string(JsonArena *arena, JsonObject *object, const char *name, const char *value) {
     const StringView str = cstr_copy_to_arena(&arena->strings, value);
-    return json_obj_add_with_sv(arena, object, sv_on_cstr(name), json_string(str));
+    json_obj_add_with_cloned_name_sv(arena, object, sv_on_cstr(name), json_string(str));
 }
 
 // ==================== Lexing JSON ====================
@@ -439,7 +431,13 @@ static enum JsonError json_lex_string(Arena *string_arena, Token *token, StringV
         if (*sv->chars == '"') {
             sv_chop_left(sv, 1);
 
-            *token = (Token){JSON_KIND_STRING, .string = sb_complete_and_release_arena(&sb)};
+            // Add null-terminator so lib functions work and for better safety, but do not include in the length
+            sb_append_char(&sb, 0);
+
+            StringView lexed_sting = sb_complete_and_release_arena(&sb);
+            lexed_sting.length--;
+
+            *token = (Token){JSON_KIND_STRING, .string = lexed_sting};
             return JSON_OK;
         }
 
@@ -478,19 +476,19 @@ static enum JsonError json_lex_string(Arena *string_arena, Token *token, StringV
                 }
 
                 if (code_point <= 0x007f) {
-                    if (!sb_append_char(&sb, code_point)) JSON_DEFER(JSON_ARENA_FULL);
+                    sb_append_char(&sb, code_point);
                 } else if (code_point <= 0x07FF) {
-                    if (!sb_append_char(&sb, 0b11000000 | ((code_point >> 6) & 0b00011111))) JSON_DEFER(JSON_ARENA_FULL);
-                    if (!sb_append_char(&sb, 0b10000000 | (code_point & 0b00111111))) JSON_DEFER(JSON_ARENA_FULL);
+                    sb_append_char(&sb, 0b11000000 | ((code_point >> 6) & 0b00011111));
+                    sb_append_char(&sb, 0b10000000 | (code_point & 0b00111111));
                 } else if (code_point <= 0xFFFF) {
-                    if (!sb_append_char(&sb, 0b11100000 | ((code_point >> 12) & 0b00001111))) JSON_DEFER(JSON_ARENA_FULL);
-                    if (!sb_append_char(&sb, 0b10000000 | ((code_point >> 6) & 0b00111111))) JSON_DEFER(JSON_ARENA_FULL);
-                    if (!sb_append_char(&sb, 0b10000000 | (code_point & 0b00111111))) JSON_DEFER(JSON_ARENA_FULL);
+                    sb_append_char(&sb, 0b11100000 | ((code_point >> 12) & 0b00001111));
+                    sb_append_char(&sb, 0b10000000 | ((code_point >> 6) & 0b00111111));
+                    sb_append_char(&sb, 0b10000000 | (code_point & 0b00111111));
                 } else if (code_point <= 0x10FFFF) {
-                    if (!sb_append_char(&sb, 0b11110000 | ((code_point >> 18) & 0b00000111))) JSON_DEFER(JSON_ARENA_FULL);
-                    if (!sb_append_char(&sb, 0b10000000 | ((code_point >> 12) & 0b00111111))) JSON_DEFER(JSON_ARENA_FULL);
-                    if (!sb_append_char(&sb, 0b10000000 | ((code_point >> 6) & 0b00111111))) JSON_DEFER(JSON_ARENA_FULL);
-                    if (!sb_append_char(&sb, 0b10000000 | (code_point & 0b00111111))) JSON_DEFER(JSON_ARENA_FULL);
+                    sb_append_char(&sb, 0b11110000 | ((code_point >> 18) & 0b00000111));
+                    sb_append_char(&sb, 0b10000000 | ((code_point >> 12) & 0b00111111));
+                    sb_append_char(&sb, 0b10000000 | ((code_point >> 6) & 0b00111111));
+                    sb_append_char(&sb, 0b10000000 | (code_point & 0b00111111));
                 } else {
                     assert(0);
                 }
@@ -501,14 +499,14 @@ static enum JsonError json_lex_string(Arena *string_arena, Token *token, StringV
                 const unsigned char c = PARSE_BACKSLASH_ESCAPE_MAP[sv->chars[1]];
                 if (c == 0) JSON_DEFER(JSONE_PARSE_BACKLASH_ESCAPE_INVALID);
 
-                if (!sb_append_char(&sb, c)) JSON_DEFER(JSON_ARENA_FULL);
+                sb_append_char(&sb, c);
                 sv_chop_left(sv, 2);
             }
         } else if ((uint8_t)*sv->chars < 128) {
             // Control characters must be escaped and cannot be directly in strings
             if (*sv->chars < 32) JSON_DEFER(JSONE_PARSE_CONTROL_CHARACTER_UNESCAPED);
 
-            if (!sb_append_char(&sb, *sv->chars)) JSON_DEFER(JSON_ARENA_FULL);
+            sb_append_char(&sb, *sv->chars);
             sv_chop_left(sv, 1);
         } else {
             const uint8_t *s = (uint8_t *)sv->chars;
@@ -519,7 +517,7 @@ static enum JsonError json_lex_string(Arena *string_arena, Token *token, StringV
             }
 
             if (state == 0) {  // OK
-                if (!sb_append_sv(&sb, (StringView){length, sv->chars})) JSON_DEFER(JSON_ARENA_FULL);
+                sb_append_sv(&sb, (StringView){length, sv->chars});
                 sv_chop_left(sv, length);
             } else {
                 JSON_DEFER(JSONE_PARSE_UTF8_INVALID);
@@ -626,7 +624,7 @@ static enum JsonError json_parse_value(const JsonParserState parser, JsonValue *
 
                 JsonValue element_value;
                 JSON_TRY(json_parse_value(parser, &element_value, &element_token, depth + 1));
-                if (!json_array_append(&parser.arena->structure, &array, element_value)) return JSON_ARENA_FULL;
+                DA_APPEND(&parser.arena->structure, &array, element_value);
 
                 Token seperator_token;
                 JSON_TRY(json_lex_token(&parser.arena->strings, &seperator_token, parser.json_sv));
@@ -664,7 +662,9 @@ static enum JsonError json_parse_value(const JsonParserState parser, JsonValue *
 
                 JsonValue member_value;
                 JSON_TRY(json_parse_value(parser, &member_value, &member_token, depth + 1));
-                JSON_TRY(json_obj_add_with_sv(parser.arena, &object, name_token.string, member_value));
+
+                const JsonMember member = {name_token.string, member_value};
+                DA_APPEND(&parser.arena->structure, &object, member);
 
                 Token value_seperator_token;
                 JSON_TRY(json_lex_token(&parser.arena->strings, &value_seperator_token, parser.json_sv));
@@ -714,8 +714,6 @@ enum JsonError json_parse(JsonArena *arena, JsonValue **result, StringView *erro
     }
 
     JsonValue *v = arena_alloc(&arena->structure, sizeof(JsonValue));
-    if (!v) return JSON_ARENA_FULL;
-
     {
         const enum JsonError err = json_parse_value(parser, v, &token, 0);
         if (err != JSON_OK) return json_parser_handle_error(parser, error_message, err);
@@ -728,6 +726,7 @@ enum JsonError json_parse(JsonArena *arena, JsonValue **result, StringView *erro
 // ==================== Reading JSON structures ====================
 
 const JsonValue *json_get(const JsonObject *object, const StringView name) {
+    if (object == NULL) return NULL;
     for (size_t i = 0; i < object->count; ++i) {
         if (sv_equals(name, object->items[i].name)) return &object->items[i].value;
     }
@@ -785,26 +784,23 @@ const bool *json_get_bool_s(const JsonObject *object, const char *name) {
 
 // ==================== Generating JSON from a structure ====================
 
-static enum JsonError json_generate_indentation(StringBuilder *sb, const int indent_width, const int depth) {
-    if (!sb_append_char(sb, '\n')) return JSON_ARENA_FULL;
-    for (int i = 0; i < indent_width * depth; ++i) {
-        if (!sb_append_char(sb, ' ')) return JSON_ARENA_FULL;
-    }
-    return JSON_OK;
+void json_generate_indentation(StringBuilder *sb, const int indent_width, const int depth) {
+    sb_append_char(sb, '\n');
+    for (int i = 0; i < indent_width * depth; ++i) { sb_append_char(sb, ' '); }
 }
 
 static enum JsonError json_generate_string(StringBuilder *sb, StringView sv) {
-    if (!sb_append_char(sb, '"')) return JSON_ARENA_FULL;
+    sb_append_char(sb, '"');
     while (sv.length > 0) {
         if ((uint8_t)*sv.chars < 128) {
             const uint8_t escaped = GENERATE_BACKSLASH_ESCAPE_MAP[*sv.chars];
             if (escaped) {
-                if (!sb_append_char(sb, '\\')) return JSON_ARENA_FULL;
-                if (!sb_append_char(sb, escaped)) return JSON_ARENA_FULL;
+                sb_append_char(sb, '\\');
+                sb_append_char(sb, escaped);
             } else if (*sv.chars < 32) {
-                if (!sb_append_formatted(sb, "\\u%.4X", *sv.chars)) return JSON_ARENA_FULL;
+                sb_append_formatted(sb, "\\u%.4X", *sv.chars);
             } else {
-                if (!sb_append_char(sb, *sv.chars)) return JSON_ARENA_FULL;
+                sb_append_char(sb, *sv.chars);
             }
             sv_chop_left(&sv, 1);
         } else {
@@ -816,14 +812,14 @@ static enum JsonError json_generate_string(StringBuilder *sb, StringView sv) {
             }
 
             if (state == 0) {  // OK
-                if (!sb_append_sv(sb, (StringView){length, sv.chars})) return JSON_ARENA_FULL;
+                sb_append_sv(sb, (StringView){length, sv.chars});
                 sv_chop_left(&sv, length);
             } else {
                 return JSONE_GEN_UTF8_INVALID;
             }
         }
     }
-    if (!sb_append_char(sb, '"')) return JSON_ARENA_FULL;
+    sb_append_char(sb, '"');
     return JSON_OK;
 }
 
@@ -832,53 +828,53 @@ static enum JsonError json_generate_inner(StringBuilder *sb, const JsonValue *va
     if (depth > JSON_DEPTH_LIMIT) return JSONE_GEN_DEPTH_LIMIT_EXCEEDED;
     switch (value->type) {
         case JSON_OBJECT:
-            if (!sb_append_char(sb, '{')) return JSON_ARENA_FULL;
+            sb_append_char(sb, '{');
             for (size_t i = 0; i < value->object.count; ++i) {
-                if (pretty > 0) JSON_TRY(json_generate_indentation(sb, pretty, depth + 1));
+                if (pretty > 0) json_generate_indentation(sb, pretty, depth + 1);
 
                 const JsonMember member = value->object.items[i];
 
                 JSON_TRY(json_generate_string(sb, member.name));
-                if (!sb_append_char(sb, ':')) return JSON_ARENA_FULL;
+                sb_append_char(sb, ':');
 
                 // When pretty-formatting add a space after the colon
-                if (pretty > 0)
-                    if (!sb_append_char(sb, ' ')) return JSON_ARENA_FULL;
+                if (pretty > 0) sb_append_char(sb, ' ');
 
                 JSON_TRY(json_generate_inner(sb, &member.value, pretty, depth + 1));
 
                 // Last in object has no comma
-                if (i != value->object.count - 1)
-                    if (!sb_append_char(sb, ',')) return JSON_ARENA_FULL;
+                if (i != value->object.count - 1) sb_append_char(sb, ',');
             }
-            if (pretty > 0 && value->object.count > 0) JSON_TRY(json_generate_indentation(sb, pretty, depth));
+            if (pretty > 0 && value->object.count > 0) json_generate_indentation(sb, pretty, depth);
 
-            if (!sb_append_char(sb, '}')) return JSON_ARENA_FULL;
+            sb_append_char(sb, '}');
             break;
         case JSON_ARRAY:
-            if (!sb_append_char(sb, '[')) return JSON_ARENA_FULL;
+            sb_append_char(sb, '[');
             for (size_t i = 0; i < value->array.count; ++i) {
-                if (pretty > 0) JSON_TRY(json_generate_indentation(sb, pretty, depth + 1));
+                if (pretty > 0) json_generate_indentation(sb, pretty, depth + 1);
 
                 JSON_TRY(json_generate_inner(sb, value->array.items + i, pretty, depth + 1));
 
                 // Last in array has no comma
-                if (i != value->array.count - 1)
-                    if (!sb_append_char(sb, ',')) return JSON_ARENA_FULL;
+                if (i != value->array.count - 1) sb_append_char(sb, ',');
             }
-            if (pretty > 0 && value->array.count > 0) JSON_TRY(json_generate_indentation(sb, pretty, depth));
+            if (pretty > 0 && value->array.count > 0) json_generate_indentation(sb, pretty, depth);
 
-            if (!sb_append_char(sb, ']')) return JSON_ARENA_FULL;
+            sb_append_char(sb, ']');
             break;
         case JSON_NUMBER:
             if (!isfinite(value->number)) return JSONE_GEN_NUM_INVALID;
-            return sb_append_formatted(sb, "%.*G", DBL_DECIMAL_DIG, value->number) ? JSON_OK : JSON_ARENA_FULL;
+            sb_append_formatted(sb, "%.*G", DBL_DECIMAL_DIG, value->number);
+            break;
         case JSON_STRING:
             return json_generate_string(sb, value->string);
         case JSON_BOOLEAN:
-            return sb_append_sv(sb, sv_on_cstr(value->boolean ? "true" : "false")) ? JSON_OK : JSON_ARENA_FULL;
+            sb_append_sv(sb, sv_on_cstr(value->boolean ? "true" : "false"));
+            break;
         case JSON_NULL:
-            return sb_append_sv(sb, sv_on_cstr("null")) ? JSON_OK : JSON_ARENA_FULL;
+            sb_append_sv(sb, sv_on_cstr("null"));
+            break;
     }
     return JSON_OK;
 }
