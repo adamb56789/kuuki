@@ -87,8 +87,7 @@ static void test_json_build_generate() {
     DA_APPEND(&arena.structure, &array_of_array, json_array(empty_array));
     DA_APPEND(&arena.structure, &array, json_array(array_of_array));
 
-    const StringView abc = cstr_copy_to_arena(&arena.strings, "abc");
-    DA_APPEND(&arena.structure, &array, json_string(abc));
+    DA_APPEND(&arena.structure, &array, json_string(cstr_copy_to_arena(&arena.strings, "abc")));
 
     json_obj_add(&arena, root_obj, "array", json_array(array));
 
@@ -124,8 +123,8 @@ static void test_json_build_generate() {
             if (i > 0) sb_append_char(&sb, ' ');
         }
 
-        const StringView sv = sb_complete_and_release_arena(&sb);
-        json_obj_add(&arena, root_obj, "Must escape control characters", json_string(sv));
+        json_obj_add(&arena, root_obj, "Must escape control characters",
+                     json_string(sb_complete_as_nts_and_release_arena(&sb)));
     }
 
     LOG_INFO("Arena used %zu + %zu = %zu bytes", arena.structure.used, arena.strings.used,
@@ -151,8 +150,8 @@ static void test_json_build_generate() {
         const JsonObject *query = json_get_object_s(root_obj, "Query");
         const JsonObject *attribute_values = json_get_object_s(query, "ExpressionAttributeValues");
         const JsonObject *pk_obj = json_get_object_s(attribute_values, ":pk");
-        const StringView *device_id = json_get_string_s(pk_obj, "S");
-        assert(sv_equals(sv_on_cstr("picotherm/1"), *device_id));
+        const String *device_id = json_get_string_s(pk_obj, "S");
+        assert(sv_equals(sv_on_cstr("picotherm/1"), sv_on_nts(*device_id)));
     }
 
     json_arena_destroy(&arena);
@@ -350,7 +349,7 @@ static void test_json_lexer_strings() {
             assert(err == JSON_OK);
         }
         assert(t.kind == JSON_KIND_STRING);
-        if (!sv_equals(t.string, sv_on_cstr(success_cases[i].expected))) {
+        if (!sv_equals(sv_on_nts(t.string), sv_on_cstr(success_cases[i].expected))) {
             LOG_ERROR("Expected %s but was " SV_FMT, success_cases[i].expected, SV_ARG(t.string));
             assert(0);
         }
@@ -412,7 +411,7 @@ static void test_json_parse() {
     JsonArena arena = json_arena_create(1024 * 1024, 1024 * 1024);
 
     JsonValue *v;
-    StringView error_message = {0};
+    String error_message = {0};
 
     {
         StringView test_string = sv_on_cstr("true");
@@ -439,7 +438,7 @@ static void test_json_parse() {
         const enum JsonError err = json_parse(&arena, &v, &error_message, test_string);
         assert(err == JSON_OK);
         assert(v->type == JSON_STRING);
-        assert(sv_equals(v->string, sv_on_cstr("hello ")));
+        assert(sv_equals(sv_on_nts(v->string), sv_on_cstr("hello ")));
     }
     {
         const StringView test_string = sv_on_cstr(JSON_STR([ 1, false, [], [[[[["hello"]]]]] ]));
@@ -505,7 +504,7 @@ static void test_json_parse_errors() {
     JsonArena arena = json_arena_create(1024 * 1024, 1024 * 1024);
 
     JsonValue *v;
-    StringView error_message = {0};
+    String error_message = {0};
     enum JsonError err = 0;
 
     struct TestCase {
@@ -568,7 +567,7 @@ static void test_json_parse_twitter(const int test_runs) {
     JsonArena arena = json_arena_create(2 * 1024 * 1024, 1024 * 1024);
 
     JsonValue *json_value;
-    StringView error_message = {0};
+    String error_message = {0};
 
     const double start = get_time();
 

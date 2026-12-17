@@ -4,9 +4,20 @@
 #include <assert.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+
+typedef int8_t i8;
+typedef int16_t i16;
+typedef int32_t i32;
+typedef int64_t i64;
 
 #ifndef ARENA_ASSERT
 #define ARENA_ASSERT(x) assert(x)
@@ -41,6 +52,11 @@ typedef struct StringView {
     char *chars;
 } StringView;
 
+typedef struct String {
+    size_t length;
+    char *chars;
+} String;
+
 typedef struct StringBuilder {
     Arena *arena;
     size_t length;
@@ -52,20 +68,24 @@ typedef struct StringBuilder {
 #define SV_ARG(sv) (int)sv.length, sv.chars
 
 StringView sv_on_cstr(const char *cstr);
+String nts_on_cstr(const char *cstr);
 StringView sv_slice(StringView sv, size_t start, size_t end);
 StringView sv_copy_to_arena(Arena *arena, StringView sv);
-StringView cstr_copy_to_arena(Arena *string_arena, const char *cstr);
-StringView sv_create_formatted(Arena *string_arena, const char *format, ...) __attribute__((format(printf, 2, 3)));
+String cstr_copy_to_arena(Arena *arena, const char *cstr);
+String nts_create_formatted(Arena *arena, const char *format, ...) __attribute__((format(printf, 2, 3)));
 void sv_chop_left(StringView *sv, size_t n);
 bool sv_equals(StringView sv1, StringView sv2);
+bool nts_equals(String s1, String s2);
 // Transfer ownership of the remaining memory in arena to the StringBuilder
 // Nothing else can alloc on the arena until the SB is released as the arena spare capacity is shrunk to zero
 StringBuilder sb_create_and_borrow_arena(Arena *arena);
 // Updates the arena with the memory the StringBuilder used to transfer ownership bac
 StringView sb_complete_and_release_arena(StringBuilder *sb);
+String sb_complete_as_nts_and_release_arena(StringBuilder *sb);
 StringBuilder *sb_append_char(StringBuilder *sb, char c);
 StringBuilder *sb_append_sv(StringBuilder *sb, StringView sv);
 StringBuilder *sb_append_formatted(StringBuilder *sb, const char *format, ...) __attribute__((format(printf, 2, 3)));
+StringView sv_on_nts(String string);
 
 #ifdef DS_IMPLEMENTATION
 
@@ -118,6 +138,8 @@ void *arena_realloc(Arena *arena, void *old_ptr, const size_t old_size, const si
 
 StringView sv_on_cstr(const char *cstr) { return (StringView){strlen(cstr), (char *)cstr}; }
 
+String nts_on_cstr(const char *cstr) { return (String){strlen(cstr), (char *)cstr}; }
+
 StringView sv_slice(const StringView sv, size_t start, size_t end) {
     if (start > sv.length) start = sv.length;
     if (end > sv.length) end = sv.length;
@@ -133,12 +155,20 @@ StringView sv_copy_to_arena(Arena *arena, const StringView sv) {
     return dest;
 }
 
-StringView cstr_copy_to_arena(Arena *string_arena, const char *cstr) {
-    return sv_copy_to_arena(string_arena, sv_on_cstr(cstr));
+String cstr_copy_to_arena(Arena *arena, const char *cstr) {
+    const StringView on_cstr = sv_on_cstr(cstr);
+
+    StringView sv = {0};
+    sv.chars = arena_alloc(arena, on_cstr.length+1);
+    memcpy(sv.chars, on_cstr.chars, on_cstr.length);
+    sv.chars[on_cstr.length] = 0;
+    sv.length = on_cstr.length;
+
+    return (String){sv.length, sv.chars};
 }
 
-StringView sv_create_formatted(Arena *string_arena, const char *format, ...) {
-    StringView dest = {0};
+String nts_create_formatted(Arena *arena, const char *format, ...) {
+    String dest = {0};
 
     va_list args, args_copy;
     va_start(args, format);
@@ -147,7 +177,7 @@ StringView sv_create_formatted(Arena *string_arena, const char *format, ...) {
     const int len = vsnprintf(NULL, 0, format, args_copy);
     va_end(args_copy);
 
-    dest.chars = arena_alloc(string_arena, len + 1);
+    dest.chars = arena_alloc(arena, len + 1);
     vsnprintf(dest.chars, len + 1, format, args);
 
     va_end(args);
@@ -167,6 +197,16 @@ bool sv_equals(const StringView sv1, const StringView sv2) {
 
     for (size_t i = 0; i < sv1.length; ++i) {
         if (sv1.chars[i] != sv2.chars[i]) return false;
+    }
+
+    return true;
+}
+
+bool nts_equals(const String s1, const String s2) {
+    if (s1.length != s2.length) return false;
+
+    for (size_t i = 0; i < s1.length; ++i) {
+        if (s1.chars[i] != s2.chars[i]) return false;
     }
 
     return true;
@@ -194,6 +234,22 @@ StringView sb_complete_and_release_arena(StringBuilder *sb) {
     sb->capacity = 0;
     sb->length = 0;
     return sv;
+}
+
+String sb_complete_as_nts_and_release_arena(StringBuilder *sb) {
+    sb_append_char(sb, 0);
+
+    // The sb_ functions should check bounds and never allow this
+    assert(sb->length <= sb->capacity);
+
+    // Null-terminator not included in length
+    const String str = {sb->length - 1, sb->chars};
+
+    sb->arena->capacity += sb->capacity;
+    sb->arena->used += sb->length;
+    sb->capacity = 0;
+    sb->length = 0;
+    return str;
 }
 
 StringBuilder *sb_append_char(StringBuilder *sb, const char c) {
@@ -227,6 +283,8 @@ StringBuilder *sb_append_formatted(StringBuilder *sb, const char *format, ...) {
     sb->length += len;
     return sb;
 }
+
+StringView sv_on_nts(const String string) { return (StringView){string.length, string.chars}; }
 
 #endif  // DS_IMPLEMENTATION
 #endif  // DS_H

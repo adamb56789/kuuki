@@ -55,14 +55,14 @@ struct JsonValue {
     union {
         JsonObject object;
         JsonArray array;
-        StringView string;
+        String string;
         double number;
         bool boolean;
     };
 };
 
 struct JsonMember {
-    StringView name;
+    String name;
     JsonValue value;
 };
 
@@ -83,7 +83,7 @@ enum JsonKind {
 typedef struct Token {
     enum JsonKind kind;
     union {
-        StringView string;
+        String string;
         double number;
         bool boolean;
     };
@@ -101,32 +101,31 @@ void json_arena_destroy(JsonArena *arena);
 JsonArena json_arena_create(size_t structure_size, size_t strings_size);
 JsonValue json_object(JsonObject object);
 JsonValue json_array(JsonArray array);
-JsonValue json_string(StringView string);
+JsonValue json_string(String string);
 JsonValue json_number(double number);
 JsonValue json_bool(bool boolean);
 JsonValue json_null();
-void json_obj_add_with_cloned_name_sv(JsonArena *arena, JsonObject *object, StringView name_sv, JsonValue value);
 void json_obj_add(JsonArena *arena, JsonObject *object, const char *name, JsonValue value);
 void json_obj_add_string(JsonArena *arena, JsonObject *object, const char *name, const char *value);
 
 // ==================== Accessing JSON structures ====================
 
-const JsonValue *json_get(const JsonObject *object, StringView name);
-const JsonObject *json_get_object(const JsonObject *object, StringView name);
-const JsonArray *json_get_array(const JsonObject *object, StringView name);
-const StringView *json_get_string(const JsonObject *object, StringView name);
-const double *json_get_number(const JsonObject *object, StringView name);
-const bool *json_get_bool(const JsonObject *object, StringView name);
-const JsonValue *json_get_s(const JsonObject *object, const char *name);
-const JsonObject *json_get_object_s(const JsonObject *object, const char *name);
-const JsonArray *json_get_array_s(const JsonObject *object, const char *name);
-const StringView *json_get_string_s(const JsonObject *object, const char *name);
-const double *json_get_number_s(const JsonObject *object, const char *name);
-const bool *json_get_bool_s(const JsonObject *object, const char *name);
+JsonValue *json_get(const JsonObject *object, StringView name);
+JsonObject *json_get_object(const JsonObject *object, StringView name);
+JsonArray *json_get_array(const JsonObject *object, StringView name);
+String *json_get_string(const JsonObject *object, StringView name);
+double *json_get_number(const JsonObject *object, StringView name);
+bool *json_get_bool(const JsonObject *object, StringView name);
+JsonValue *json_get_s(const JsonObject *object, const char *name);
+JsonObject *json_get_object_s(const JsonObject *object, const char *name);
+JsonArray *json_get_array_s(const JsonObject *object, const char *name);
+String *json_get_string_s(const JsonObject *object, const char *name);
+double *json_get_number_s(const JsonObject *object, const char *name);
+bool *json_get_bool_s(const JsonObject *object, const char *name);
 
 // ==================== Parsing and generating JSON ====================
 
-enum JsonError json_parse(JsonArena *arena, JsonValue **result, StringView *error_message, StringView json_sv);
+enum JsonError json_parse(JsonArena *arena, JsonValue **result, String *error_message, StringView json_sv);
 enum JsonError json_generate(StringBuilder *sb, const JsonValue *value);
 enum JsonError json_generate_pretty(StringBuilder *sb, const JsonValue *value, int pretty_width);
 
@@ -209,25 +208,20 @@ JsonArena json_arena_create(const size_t structure_size, const size_t strings_si
 
 JsonValue json_object(const JsonObject object) { return (JsonValue){JSON_OBJECT, .object = object}; }
 JsonValue json_array(const JsonArray array) { return (JsonValue){JSON_ARRAY, .array = array}; }
-JsonValue json_string(const StringView string) { return (JsonValue){JSON_STRING, .string = string}; }
+JsonValue json_string(const String string) { return (JsonValue){JSON_STRING, .string = string}; }
 JsonValue json_number(const double number) { return (JsonValue){JSON_NUMBER, .number = number}; }
 JsonValue json_bool(const bool boolean) { return (JsonValue){JSON_BOOLEAN, .boolean = boolean}; }
 JsonValue json_null() { return (JsonValue){JSON_NULL}; }
 
-void json_obj_add_with_cloned_name_sv(JsonArena *arena, JsonObject *object, const StringView name_sv,
-                                      const JsonValue value) {
-    // We take an SV for the name, but we want to store the entire JSON together in the arena with ownership of it.
-    const JsonMember member = {sv_copy_to_arena(&arena->strings, name_sv), value};
+void json_obj_add(JsonArena *arena, JsonObject *object, const char *name, const JsonValue value) {
+    const JsonMember member = {cstr_copy_to_arena(&arena->strings, name), value};
     DA_APPEND(&arena->structure, object, member);
 }
 
-void json_obj_add(JsonArena *arena, JsonObject *object, const char *name, const JsonValue value) {
-    json_obj_add_with_cloned_name_sv(arena, object, sv_on_cstr(name), value);
-}
-
 void json_obj_add_string(JsonArena *arena, JsonObject *object, const char *name, const char *value) {
-    const StringView str = cstr_copy_to_arena(&arena->strings, value);
-    json_obj_add_with_cloned_name_sv(arena, object, sv_on_cstr(name), json_string(str));
+    const String str = cstr_copy_to_arena(&arena->strings, value);
+    const JsonMember member = {cstr_copy_to_arena(&arena->strings, name), json_string(str)};
+    DA_APPEND(&arena->structure, object, member);
 }
 
 // ==================== Lexing JSON ====================
@@ -431,11 +425,7 @@ static enum JsonError json_lex_string(Arena *string_arena, Token *token, StringV
         if (*sv->chars == '"') {
             sv_chop_left(sv, 1);
 
-            // Add null-terminator so lib functions work and for better safety, but do not include in the length
-            sb_append_char(&sb, 0);
-
-            StringView lexed_sting = sb_complete_and_release_arena(&sb);
-            lexed_sting.length--;
+            const String lexed_sting = sb_complete_as_nts_and_release_arena(&sb);
 
             *token = (Token){JSON_KIND_STRING, .string = lexed_sting};
             return JSON_OK;
@@ -695,16 +685,16 @@ static enum JsonError json_parse_value(const JsonParserState parser, JsonValue *
     return JSON_OK;
 }
 
-static enum JsonError json_parser_handle_error(const JsonParserState parser, StringView *error_message,
+static enum JsonError json_parser_handle_error(const JsonParserState parser, String *error_message,
                                                const enum JsonError err) {
     if (error_message) {
-        *error_message = sv_create_formatted(&parser.arena->strings, "Error parsing JSON at byte %zu: %s",
-                                             parser.json_length - parser.json_sv->length, error_get_message(err));
+        *error_message = nts_create_formatted(&parser.arena->strings, "Error parsing JSON at byte %zu: %s",
+                                              parser.json_length - parser.json_sv->length, error_get_message(err));
     }
     return err;
 }
 
-enum JsonError json_parse(JsonArena *arena, JsonValue **result, StringView *error_message, StringView json_sv) {
+enum JsonError json_parse(JsonArena *arena, JsonValue **result, String *error_message, StringView json_sv) {
     const JsonParserState parser = {arena, &json_sv, json_sv.length};
 
     Token token;
@@ -725,62 +715,60 @@ enum JsonError json_parse(JsonArena *arena, JsonValue **result, StringView *erro
 
 // ==================== Reading JSON structures ====================
 
-const JsonValue *json_get(const JsonObject *object, const StringView name) {
+JsonValue *json_get(const JsonObject *object, const StringView name) {
     if (object == NULL) return NULL;
     for (size_t i = 0; i < object->count; ++i) {
-        if (sv_equals(name, object->items[i].name)) return &object->items[i].value;
+        if (sv_equals(name, sv_on_nts(object->items[i].name))) return &object->items[i].value;
     }
     return NULL;
 }
 
-const JsonObject *json_get_object(const JsonObject *object, const StringView name) {
-    const JsonValue *m = json_get(object, name);
+JsonObject *json_get_object(const JsonObject *object, const StringView name) {
+    JsonValue *m = json_get(object, name);
     if (!m) return NULL;
     if (m->type == JSON_OBJECT) return &m->object;
     return NULL;
 }
-const JsonArray *json_get_array(const JsonObject *object, const StringView name) {
-    const JsonValue *m = json_get(object, name);
+JsonArray *json_get_array(const JsonObject *object, const StringView name) {
+    JsonValue *m = json_get(object, name);
     if (!m) return NULL;
     if (m->type == JSON_ARRAY) return &m->array;
     return NULL;
 }
-const StringView *json_get_string(const JsonObject *object, const StringView name) {
-    const JsonValue *m = json_get(object, name);
+String *json_get_string(const JsonObject *object, const StringView name) {
+    JsonValue *m = json_get(object, name);
     if (!m) return NULL;
     if (m->type == JSON_STRING) return &m->string;
     return NULL;
 }
-const double *json_get_number(const JsonObject *object, const StringView name) {
-    const JsonValue *m = json_get(object, name);
+double *json_get_number(const JsonObject *object, const StringView name) {
+    JsonValue *m = json_get(object, name);
     if (!m) return NULL;
     if (m->type == JSON_NUMBER) return &m->number;
     return NULL;
 }
-const bool *json_get_bool(const JsonObject *object, const StringView name) {
-    const JsonValue *m = json_get(object, name);
+bool *json_get_bool(const JsonObject *object, const StringView name) {
+    JsonValue *m = json_get(object, name);
     if (!m) return NULL;
     if (m->type == JSON_BOOLEAN) return &m->boolean;
     return NULL;
 }
 
-const JsonValue *json_get_s(const JsonObject *object, const char *name) { return json_get(object, sv_on_cstr(name)); }
+JsonValue *json_get_s(const JsonObject *object, const char *name) { return json_get(object, sv_on_cstr(name)); }
 
-const JsonObject *json_get_object_s(const JsonObject *object, const char *name) {
+JsonObject *json_get_object_s(const JsonObject *object, const char *name) {
     return json_get_object(object, sv_on_cstr(name));
 }
-const JsonArray *json_get_array_s(const JsonObject *object, const char *name) {
+JsonArray *json_get_array_s(const JsonObject *object, const char *name) {
     return json_get_array(object, sv_on_cstr(name));
 }
-const StringView *json_get_string_s(const JsonObject *object, const char *name) {
+String *json_get_string_s(const JsonObject *object, const char *name) {
     return json_get_string(object, sv_on_cstr(name));
 }
-const double *json_get_number_s(const JsonObject *object, const char *name) {
+double *json_get_number_s(const JsonObject *object, const char *name) {
     return json_get_number(object, sv_on_cstr(name));
 }
-const bool *json_get_bool_s(const JsonObject *object, const char *name) {
-    return json_get_bool(object, sv_on_cstr(name));
-}
+bool *json_get_bool_s(const JsonObject *object, const char *name) { return json_get_bool(object, sv_on_cstr(name)); }
 
 // ==================== Generating JSON from a structure ====================
 
@@ -834,7 +822,7 @@ static enum JsonError json_generate_inner(StringBuilder *sb, const JsonValue *va
 
                 const JsonMember member = value->object.items[i];
 
-                JSON_TRY(json_generate_string(sb, member.name));
+                JSON_TRY(json_generate_string(sb, sv_on_nts(member.name)));
                 sb_append_char(sb, ':');
 
                 // When pretty-formatting add a space after the colon
@@ -868,7 +856,7 @@ static enum JsonError json_generate_inner(StringBuilder *sb, const JsonValue *va
             sb_append_formatted(sb, "%.*G", DBL_DECIMAL_DIG, value->number);
             break;
         case JSON_STRING:
-            return json_generate_string(sb, value->string);
+            return json_generate_string(sb, sv_on_nts(value->string));
         case JSON_BOOLEAN:
             sb_append_sv(sb, sv_on_cstr(value->boolean ? "true" : "false"));
             break;

@@ -19,7 +19,4 @@ fi
 export AWS_ACCESS_KEY_ID=$(jq -r ".accessToken.accessKeyId" $creds_file )
 export AWS_SECRET_ACCESS_KEY=$(jq -r ".accessToken.secretAccessKey" $creds_file )
 export AWS_SESSION_TOKEN=$(jq -r ".accessToken.sessionToken" $creds_file )
-
-if [ -f env/api_key.txt ]; then
-    export API_KEY=$(<env/api_key.txt)
-fi
+export API_KEY=key
