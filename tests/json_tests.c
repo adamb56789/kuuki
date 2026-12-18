@@ -61,7 +61,7 @@ static const char *TEST_JSON_STRING = JSON_STR({"60":60,"61":61,"62":62,"63":63,
 // clang-format on
 
 static void test_json_build_generate() {
-    JsonArena arena = json_arena_create(1024 * 1024, 1024 * 1024);
+    Arena arena = arena_create(1024 * 1024, 8);
 
     JsonValue root_val = json_object((JsonObject){0});
     JsonObject *root_obj = &root_val.object;
@@ -74,20 +74,20 @@ static void test_json_build_generate() {
     }
 
     JsonArray array = {0};
-    DA_APPEND(&arena.structure, &array, json_bool(true));
-    DA_APPEND(&arena.structure, &array, json_bool(false));
-    DA_APPEND(&arena.structure, &array, json_null());
-    DA_APPEND(&arena.structure, &array, json_number(3.141592653589793238462643383279));
-    DA_APPEND(&arena.structure, &array, json_number(-3141592653589793238462643383279.141592653589793238462643383279));
+    DA_APPEND(&arena, &array, json_bool(true));
+    DA_APPEND(&arena, &array, json_bool(false));
+    DA_APPEND(&arena, &array, json_null());
+    DA_APPEND(&arena, &array, json_number(3.141592653589793238462643383279));
+    DA_APPEND(&arena, &array, json_number(-3141592653589793238462643383279.141592653589793238462643383279));
 
-    DA_APPEND(&arena.structure, &array, json_object((JsonObject){0}));
+    DA_APPEND(&arena, &array, json_object((JsonObject){0}));
 
     JsonArray array_of_array = {0};
     const JsonArray empty_array = {0};
-    DA_APPEND(&arena.structure, &array_of_array, json_array(empty_array));
-    DA_APPEND(&arena.structure, &array, json_array(array_of_array));
+    DA_APPEND(&arena, &array_of_array, json_array(empty_array));
+    DA_APPEND(&arena, &array, json_array(array_of_array));
 
-    DA_APPEND(&arena.structure, &array, json_string(cstr_copy_to_arena(&arena.strings, "abc")));
+    DA_APPEND(&arena, &array, json_string(cstr_copy_to_arena(&arena, "abc")));
 
     json_obj_add(&arena, root_obj, "array", json_array(array));
 
@@ -117,7 +117,7 @@ static void test_json_build_generate() {
     json_obj_add_string(&arena, root_obj, "Emoji", "⁶🤷‍♂️⁷");
     json_obj_add_string(&arena, root_obj, "Reverse solidus escapes", "\" \\ \b \f \n \r \t");
     {
-        StringBuilder sb = sb_create_and_borrow_arena(&arena.strings);
+        StringBuilder sb = sb_create_and_borrow_arena(&arena);
         for (char i = 31; i >= 0; i--) {
             sb_append_char(&sb, i);
             if (i > 0) sb_append_char(&sb, ' ');
@@ -127,10 +127,9 @@ static void test_json_build_generate() {
                      json_string(sb_complete_as_nts_and_release_arena(&sb)));
     }
 
-    LOG_INFO("Arena used %zu + %zu = %zu bytes", arena.structure.used, arena.strings.used,
-             arena.structure.used + arena.strings.used);
+    LOG_INFO("Arena used %zu bytes", arena.used);
 
-    StringBuilder sb = sb_create_and_borrow_arena(&arena.strings);
+    StringBuilder sb = sb_create_and_borrow_arena(&arena);
 
     const enum JsonError err = json_generate(&sb, &root_val);
     assert(err == JSON_OK);
@@ -154,7 +153,7 @@ static void test_json_build_generate() {
         assert(sv_equals(sv_on_cstr("picotherm/1"), sv_on_nts(*device_id)));
     }
 
-    json_arena_destroy(&arena);
+    arena_destroy(&arena);
 }
 
 static const uint8_t INVALID_UTF_STRINGS[][6] = {
@@ -408,7 +407,7 @@ static void test_json_lexer_strings() {
 }
 
 static void test_json_parse() {
-    JsonArena arena = json_arena_create(1024 * 1024, 1024 * 1024);
+    Arena arena = arena_create(1024 * 1024, 8);
 
     JsonValue *v;
     String error_message = {0};
@@ -446,7 +445,7 @@ static void test_json_parse() {
         assert(err == JSON_OK);
         assert(v->type == JSON_ARRAY);
 
-        StringBuilder sb = sb_create_and_borrow_arena(&arena.strings);
+        StringBuilder sb = sb_create_and_borrow_arena(&arena);
         json_generate(&sb, v);
         const StringView output_string = sb_complete_and_release_arena(&sb);
         assert(sv_equals(sv_on_cstr("[1,false,[],[[[[[\"hello\"]]]]]]"), output_string));
@@ -457,7 +456,7 @@ static void test_json_parse() {
         assert(err == JSON_OK);
         assert(v->type == JSON_ARRAY);
 
-        StringBuilder sb = sb_create_and_borrow_arena(&arena.strings);
+        StringBuilder sb = sb_create_and_borrow_arena(&arena);
         json_generate(&sb, v);
         const StringView output_string = sb_complete_and_release_arena(&sb);
         assert(sv_equals(sv_on_cstr("[]"), output_string));
@@ -469,7 +468,7 @@ static void test_json_parse() {
         assert(err == JSON_OK);
         assert(v->type == JSON_OBJECT);
 
-        StringBuilder sb = sb_create_and_borrow_arena(&arena.strings);
+        StringBuilder sb = sb_create_and_borrow_arena(&arena);
         json_generate(&sb, v);
         const StringView output_string = sb_complete_and_release_arena(&sb);
         assert(sv_equals(
@@ -486,7 +485,7 @@ static void test_json_parse() {
             assert(0);
         }
 
-        StringBuilder sb = sb_create_and_borrow_arena(&arena.strings);
+        StringBuilder sb = sb_create_and_borrow_arena(&arena);
         json_generate(&sb, v);
         const StringView output_string = sb_complete_and_release_arena(&sb);
         assert(sv_equals(sv_on_cstr(TEST_JSON_STRING), output_string));
@@ -497,11 +496,11 @@ static void test_json_parse() {
         assert(err == JSON_OK);
     }
 
-    json_arena_destroy(&arena);
+    arena_destroy(&arena);
 }
 
 static void test_json_parse_errors() {
-    JsonArena arena = json_arena_create(1024 * 1024, 1024 * 1024);
+    Arena arena = arena_create(1024 * 1024, 8);
 
     JsonValue *v;
     String error_message = {0};
@@ -539,7 +538,7 @@ static void test_json_parse_errors() {
         }
     }
 
-    json_arena_destroy(&arena);
+    arena_destroy(&arena);
 }
 
 static int count_json_objects(const JsonValue v) {
@@ -564,7 +563,7 @@ static void test_json_parse_twitter(const int test_runs) {
     const MemMapFile file = open_mem_map_file("../test_files/twitter.json");
     assert(file.data);
 
-    JsonArena arena = json_arena_create(2 * 1024 * 1024, 1024 * 1024);
+    Arena arena = arena_create(3*1024 * 1024, 8);
 
     JsonValue *json_value;
     String error_message = {0};
@@ -579,11 +578,10 @@ static void test_json_parse_twitter(const int test_runs) {
             assert(0);
         }
         if (test_runs == 1) {
-            LOG_INFO("Arena used %zu + %zu = %zu bytes", arena.structure.used, arena.strings.used,
-                     arena.structure.used + arena.strings.used);
+            LOG_INFO("Arena used %zu bytes", arena.used);
         }
-        arena_clear(&arena.structure);
-        arena_clear(&arena.strings);
+        arena_clear(&arena);
+        arena_clear(&arena);
     }
 
     // ReSharper disable once CppDFAConstantConditions

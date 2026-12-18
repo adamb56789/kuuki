@@ -39,7 +39,7 @@ typedef struct {
 
 const char *get_env_or_fatal(const char *name);
 int perform_dynamodb(const HttpClient *client, const char *operation, char *input);
-String handler(Arena *arena, Arena *string_arena, HttpClient client, const JsonValue *event);
+String handler(Arena *global_arena, Arena *arena, HttpClient client, const JsonValue *event);
 
 #ifdef LAMBDA_RUNTIME_IMPLEMENTATION
 
@@ -207,14 +207,29 @@ static void send_lambda_response(Arena *arena, const HttpClient client, const ch
 #endif  // LAMBDA_RUNTIME_IMPLEMENTATION
 
 #ifdef LAMBDA_RUNTIME_MAIN
+
+#ifndef LAMBDA_GLOBAL_ARENA_CAPACITY
+// Default 32 MiB
+#define LAMBDA_GLOBAL_ARENA_CAPACITY 32 * 1024 * 1024
+#endif  // LAMBDA_GLOBAL_ARENA_CAPACITY
+
+#ifndef LAMBDA_INVOCATION_ARENA_CAPACITY
+// Default 32 MiB
+#define LAMBDA_INVOCATION_ARENA_CAPACITY 32 * 1024 * 1024
+#endif  // LAMBDA_INVOCATION_ARENA_CAPACITY
+
+#ifndef LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE
+// Default 8 MiB
+#define LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE 8 * 1024 * 1024
+#endif  // LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE
+
 int main(int argc, char *argv[]) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
     const Creds env = load_creds();
 
-    Arena global_arena = arena_create(16 * 1024 * 1024, 8);
-    Arena handler_arena = arena_create(32 * 1024 * 1024, 8);
-    Arena handler_string_arena = arena_create(32 * 1024 * 1024, 1);
-    const HttpClient client = init_http_client(&global_arena, &env, 1024 * 1024);
+    Arena global_arena = arena_create(LAMBDA_GLOBAL_ARENA_CAPACITY, 8);
+    Arena handler_arena = arena_create(LAMBDA_INVOCATION_ARENA_CAPACITY, 8);
+    const HttpClient client = init_http_client(&global_arena, &env, LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE);
 
     const char *lambda_runtime_endpoint = get_env_or_fatal("AWS_LAMBDA_RUNTIME_API");
     const String next_api_url =
@@ -222,7 +237,6 @@ int main(int argc, char *argv[]) {
 
     while (1) {
         arena_clear(&handler_arena);
-        arena_clear(&handler_string_arena);
 
         curl_set_default_options(&client);
 
@@ -234,27 +248,25 @@ int main(int argc, char *argv[]) {
         if (next_api_code >= 400) FATAL_ERROR("Failed to get next invocation with code %d", next_api_code);
 
         const String request_id =
-            cstr_copy_to_arena(&handler_string_arena, get_response_header(&client, REQUEST_ID_HEADER_NAME));
+            cstr_copy_to_arena(&handler_arena, get_response_header(&client, REQUEST_ID_HEADER_NAME));
 
         const String invocation_id =
-            cstr_copy_to_arena(&handler_string_arena, get_response_header(&client, INVOCATION_ID_HEADER_NAME));
+            cstr_copy_to_arena(&handler_arena, get_response_header(&client, INVOCATION_ID_HEADER_NAME));
 
         const StringView event_data_sv = (StringView){client.response_data->length, client.response_data->data};
         LOG_INFO("Received event: " SV_FMT, SV_ARG(event_data_sv));
 
         JsonValue *event_data;
         String error_message;
-        const enum JsonError json_error =
-            json_parse(&(JsonArena){handler_arena, handler_string_arena}, &event_data, &error_message, event_data_sv);
+        const enum JsonError json_error = json_parse(&handler_arena, &event_data, &error_message, event_data_sv);
 
         if (json_error != JSON_OK) {
             // Lambda should only send JSON here
             FATAL_ERROR("Failed to parse Lambda event data: " SV_FMT, SV_ARG(error_message));
         }
 
-        const String response = handler(&handler_arena, &handler_string_arena, client, event_data);
-        send_lambda_response(&handler_string_arena, client, lambda_runtime_endpoint, request_id, invocation_id,
-                             response);
+        const String response = handler(&global_arena, &handler_arena, client, event_data);
+        send_lambda_response(&handler_arena, client, lambda_runtime_endpoint, request_id, invocation_id, response);
     }
 }
 #endif  // LAMBDA_RUNTIME_MAIN

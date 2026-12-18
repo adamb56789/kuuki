@@ -30,11 +30,6 @@ enum JsonError {
 
 enum JsonType { JSON_OBJECT, JSON_ARRAY, JSON_NUMBER, JSON_STRING, JSON_BOOLEAN, JSON_NULL };
 
-typedef struct {
-    Arena structure;
-    Arena strings;
-} JsonArena;
-
 typedef struct JsonValue JsonValue;
 typedef struct JsonMember JsonMember;
 
@@ -97,16 +92,14 @@ char *error_get_message(enum JsonError err);
 
 // ==================== Creating JSON structures ====================
 
-void json_arena_destroy(JsonArena *arena);
-JsonArena json_arena_create(size_t structure_size, size_t strings_size);
 JsonValue json_object(JsonObject object);
 JsonValue json_array(JsonArray array);
 JsonValue json_string(String string);
 JsonValue json_number(double number);
 JsonValue json_bool(bool boolean);
 JsonValue json_null();
-void json_obj_add(JsonArena *arena, JsonObject *object, const char *name, JsonValue value);
-void json_obj_add_string(JsonArena *arena, JsonObject *object, const char *name, const char *value);
+void json_obj_add(Arena *arena, JsonObject *object, const char *name, JsonValue value);
+void json_obj_add_string(Arena *arena, JsonObject *object, const char *name, const char *value);
 
 // ==================== Accessing JSON structures ====================
 
@@ -125,7 +118,7 @@ bool *json_get_bool_s(const JsonObject *object, const char *name);
 
 // ==================== Parsing and generating JSON ====================
 
-enum JsonError json_parse(JsonArena *arena, JsonValue **result, String *error_message, StringView json_sv);
+enum JsonError json_parse(Arena *arena, JsonValue **result, String *error_message, StringView json_sv);
 enum JsonError json_generate(StringBuilder *sb, const JsonValue *value);
 enum JsonError json_generate_pretty(StringBuilder *sb, const JsonValue *value, int pretty_width);
 
@@ -194,18 +187,6 @@ char *error_get_message(const enum JsonError err) {
 
 // ==================== Creating JSON structures ====================
 
-void json_arena_destroy(JsonArena *arena) {
-    arena_destroy(&arena->structure);
-    arena_destroy(&arena->strings);
-}
-
-JsonArena json_arena_create(const size_t structure_size, const size_t strings_size) {
-    JsonArena arena = (JsonArena){0};
-    arena.structure = arena_create(structure_size, 8);
-    arena.strings = arena_create(strings_size, 1);
-    return arena;
-}
-
 JsonValue json_object(const JsonObject object) { return (JsonValue){JSON_OBJECT, .object = object}; }
 JsonValue json_array(const JsonArray array) { return (JsonValue){JSON_ARRAY, .array = array}; }
 JsonValue json_string(const String string) { return (JsonValue){JSON_STRING, .string = string}; }
@@ -213,15 +194,15 @@ JsonValue json_number(const double number) { return (JsonValue){JSON_NUMBER, .nu
 JsonValue json_bool(const bool boolean) { return (JsonValue){JSON_BOOLEAN, .boolean = boolean}; }
 JsonValue json_null() { return (JsonValue){JSON_NULL}; }
 
-void json_obj_add(JsonArena *arena, JsonObject *object, const char *name, const JsonValue value) {
-    const JsonMember member = {cstr_copy_to_arena(&arena->strings, name), value};
-    DA_APPEND(&arena->structure, object, member);
+void json_obj_add(Arena *arena, JsonObject *object, const char *name, const JsonValue value) {
+    const JsonMember member = {cstr_copy_to_arena(arena, name), value};
+    DA_APPEND(arena, object, member);
 }
 
-void json_obj_add_string(JsonArena *arena, JsonObject *object, const char *name, const char *value) {
-    const String str = cstr_copy_to_arena(&arena->strings, value);
-    const JsonMember member = {cstr_copy_to_arena(&arena->strings, name), json_string(str)};
-    DA_APPEND(&arena->structure, object, member);
+void json_obj_add_string(Arena *arena, JsonObject *object, const char *name, const char *value) {
+    const String str = cstr_copy_to_arena(arena, value);
+    const JsonMember member = {cstr_copy_to_arena(arena, name), json_string(str)};
+    DA_APPEND(arena, object, member);
 }
 
 // ==================== Lexing JSON ====================
@@ -589,7 +570,7 @@ static enum JsonError json_lex_token(Arena *string_arena, Token *token, StringVi
 // ==================== Parsing JSON ====================
 
 typedef struct JsonParserState {
-    JsonArena *arena;
+    Arena *arena;
     StringView *json_sv;
     const size_t json_length;
 } JsonParserState;
@@ -603,7 +584,7 @@ static enum JsonError json_parse_value(const JsonParserState parser, JsonValue *
             bool first = true;
             while (1) {
                 Token element_token;
-                JSON_TRY(json_lex_token(&parser.arena->strings, &element_token, parser.json_sv));
+                JSON_TRY(json_lex_token(parser.arena, &element_token, parser.json_sv));
 
                 if (element_token.kind == JSON_KIND_END_ARRAY) {
                     // Empty array
@@ -614,10 +595,10 @@ static enum JsonError json_parse_value(const JsonParserState parser, JsonValue *
 
                 JsonValue element_value;
                 JSON_TRY(json_parse_value(parser, &element_value, &element_token, depth + 1));
-                DA_APPEND(&parser.arena->structure, &array, element_value);
+                DA_APPEND(parser.arena, &array, element_value);
 
                 Token seperator_token;
-                JSON_TRY(json_lex_token(&parser.arena->strings, &seperator_token, parser.json_sv));
+                JSON_TRY(json_lex_token(parser.arena, &seperator_token, parser.json_sv));
 
                 if (seperator_token.kind == JSON_KIND_END_ARRAY) break;
                 if (seperator_token.kind != JSON_KIND_VALUE_SEPARATOR) { return JSONE_PARSE_ARRAY_SEPARATOR_MISSING; }
@@ -630,7 +611,7 @@ static enum JsonError json_parse_value(const JsonParserState parser, JsonValue *
             bool first = true;
             while (1) {
                 Token name_token;
-                JSON_TRY(json_lex_token(&parser.arena->strings, &name_token, parser.json_sv));
+                JSON_TRY(json_lex_token(parser.arena, &name_token, parser.json_sv));
 
                 if (name_token.kind == JSON_KIND_END_OBJECT) {
                     // Empty object
@@ -642,22 +623,22 @@ static enum JsonError json_parse_value(const JsonParserState parser, JsonValue *
                 if (name_token.kind != JSON_KIND_STRING) { return JSONE_PARSE_OBJECT_NAME_MISSING; }
 
                 Token name_seperator_token;
-                JSON_TRY(json_lex_token(&parser.arena->strings, &name_seperator_token, parser.json_sv));
+                JSON_TRY(json_lex_token(parser.arena, &name_seperator_token, parser.json_sv));
                 if (name_seperator_token.kind != JSON_KIND_NAME_SEPARATOR) {
                     return JSONE_PARSE_NAME_SEPARATOR_MISSING;
                 }
 
                 Token member_token;
-                JSON_TRY(json_lex_token(&parser.arena->strings, &member_token, parser.json_sv));
+                JSON_TRY(json_lex_token(parser.arena, &member_token, parser.json_sv));
 
                 JsonValue member_value;
                 JSON_TRY(json_parse_value(parser, &member_value, &member_token, depth + 1));
 
                 const JsonMember member = {name_token.string, member_value};
-                DA_APPEND(&parser.arena->structure, &object, member);
+                DA_APPEND(parser.arena, &object, member);
 
                 Token value_seperator_token;
-                JSON_TRY(json_lex_token(&parser.arena->strings, &value_seperator_token, parser.json_sv));
+                JSON_TRY(json_lex_token(parser.arena, &value_seperator_token, parser.json_sv));
 
                 if (value_seperator_token.kind == JSON_KIND_END_OBJECT) break;
                 if (value_seperator_token.kind != JSON_KIND_VALUE_SEPARATOR) {
@@ -688,22 +669,22 @@ static enum JsonError json_parse_value(const JsonParserState parser, JsonValue *
 static enum JsonError json_parser_handle_error(const JsonParserState parser, String *error_message,
                                                const enum JsonError err) {
     if (error_message) {
-        *error_message = nts_create_formatted(&parser.arena->strings, "Error parsing JSON at byte %zu: %s",
+        *error_message = nts_create_formatted(parser.arena, "Error parsing JSON at byte %zu: %s",
                                               parser.json_length - parser.json_sv->length, error_get_message(err));
     }
     return err;
 }
 
-enum JsonError json_parse(JsonArena *arena, JsonValue **result, String *error_message, StringView json_sv) {
+enum JsonError json_parse(Arena *arena, JsonValue **result, String *error_message, StringView json_sv) {
     const JsonParserState parser = {arena, &json_sv, json_sv.length};
 
     Token token;
     {
-        const enum JsonError err = json_lex_token(&parser.arena->strings, &token, parser.json_sv);
+        const enum JsonError err = json_lex_token(parser.arena, &token, parser.json_sv);
         if (err != JSON_OK) return json_parser_handle_error(parser, error_message, err);
     }
 
-    JsonValue *v = arena_alloc(&arena->structure, sizeof(JsonValue));
+    JsonValue *v = arena_alloc(arena, sizeof(JsonValue));
     {
         const enum JsonError err = json_parse_value(parser, v, &token, 0);
         if (err != JSON_OK) return json_parser_handle_error(parser, error_message, err);
@@ -875,5 +856,3 @@ enum JsonError json_generate_pretty(StringBuilder *sb, const JsonValue *value, c
 
 #endif  // JSON_IMPLEMENTATION
 #endif  // JSON_H
-
-// TODO null pointer handling?

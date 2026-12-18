@@ -11,17 +11,16 @@ int main(int argc, char *argv[]) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
     const Creds env = load_creds();
 
-    Arena global_arena = arena_create(16 * 1024 * 1024, 8);
-    Arena handler_arena = arena_create(32 * 1024 * 1024, 8);
-    Arena handler_string_arena = arena_create(32 * 1024 * 1024, 1);
-    const HttpClient client = init_http_client(&global_arena, &env, 1024 * 1024);
+    Arena global_arena = arena_create(32 * 1024 * 1024, 8);
+    Arena arena = arena_create(32 * 1024 * 1024, 8);
+    const HttpClient client = init_http_client(&global_arena, &env, 8 * 1024 * 1024);
 
-    const char *input = JSON_STR(
-            {"rawPath" : "/", "rawQueryString" : "api_key=key", "queryStringParameters" : {"api_key" : "key"}});
+    const char *input =
+        JSON_STR({"rawPath" : "/", "rawQueryString" : "api_key=key", "queryStringParameters" : {"api_key" : "key"}});
     JsonValue *event;
-    json_parse(&(JsonArena){handler_arena, handler_string_arena}, &event, NULL, sv_on_cstr(input));
+    json_parse(&arena, &event, NULL, sv_on_cstr(input));
 
-    const String response = handler(&handler_arena, &handler_string_arena, client, event);
+    const String response = handler(&global_arena, &arena, client, event);
 
     LOG_INFO(SV_FMT, SV_ARG(response));
 }

@@ -34,6 +34,7 @@ Arena arena_create(size_t capacity, size_t alignment);
 void arena_destroy(Arena *arena);
 void arena_clear(Arena *arena);
 void *arena_alloc(Arena *arena, size_t size);
+void *arena_alloc_unaligned(Arena *arena, size_t size);
 void *arena_realloc(Arena *arena, void *old_ptr, size_t old_size, size_t new_size);
 
 #define DA_APPEND(arena, da, value)                                                                \
@@ -116,6 +117,14 @@ void *arena_alloc(Arena *arena, const size_t size) {
     return arena->data + offset;
 }
 
+void *arena_alloc_unaligned(Arena *arena, const size_t size) {
+    ARENA_ASSERT(arena->used <= arena->capacity && size <= arena->capacity - arena->used);
+
+    void *new = arena->data + arena->used;
+    arena->used += size;
+    return new;
+}
+
 void *arena_realloc(Arena *arena, void *old_ptr, const size_t old_size, const size_t new_size) {
     if (new_size <= old_size) return old_ptr;
 
@@ -149,7 +158,7 @@ StringView sv_slice(const StringView sv, size_t start, size_t end) {
 
 StringView sv_copy_to_arena(Arena *arena, const StringView sv) {
     StringView dest = {0};
-    dest.chars = arena_alloc(arena, sv.length);
+    dest.chars = arena_alloc_unaligned(arena, sv.length);
     memcpy(dest.chars, sv.chars, sv.length);
     dest.length = sv.length;
     return dest;
@@ -159,7 +168,7 @@ String cstr_copy_to_arena(Arena *arena, const char *cstr) {
     const StringView on_cstr = sv_on_cstr(cstr);
 
     StringView sv = {0};
-    sv.chars = arena_alloc(arena, on_cstr.length+1);
+    sv.chars = arena_alloc_unaligned(arena, on_cstr.length+1);
     memcpy(sv.chars, on_cstr.chars, on_cstr.length);
     sv.chars[on_cstr.length] = 0;
     sv.length = on_cstr.length;
@@ -177,7 +186,7 @@ String nts_create_formatted(Arena *arena, const char *format, ...) {
     const int len = vsnprintf(NULL, 0, format, args_copy);
     va_end(args_copy);
 
-    dest.chars = arena_alloc(arena, len + 1);
+    dest.chars = arena_alloc_unaligned(arena, len + 1);
     vsnprintf(dest.chars, len + 1, format, args);
 
     va_end(args);

@@ -18,6 +18,7 @@ static const char *BASE_HTML =
     "<!DOCTYPE html>"
     "<html>"
     "<head>"
+    "<title>kuukiを読む</title>"
     "<link rel=\"icon\" "
     "href=\"data:image/"
     "svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMiIgaGVpZ2h0PSIxMiI+"
@@ -35,7 +36,7 @@ typedef struct {
     u64 timestamp_ms;
 } Measurement;
 
-int query(const HttpClient *client, Measurement *measurement) {
+int query(Arena *arena, const HttpClient *client, Measurement *measurement) {
     char *input = JSON_STR({
         "TableName" : "MeasurementsTable",
         "Limit" : 1,
@@ -51,11 +52,10 @@ int query(const HttpClient *client, Measurement *measurement) {
         return 1;
     }
 
-    JsonArena json_arena = json_arena_create(2024, 1024);
     JsonValue *root;
     String json_err_msg;
     const enum JsonError json_err =
-        json_parse(&json_arena, &root, &json_err_msg, (StringView){response.length, response.data});
+        json_parse(arena, &root, &json_err_msg, (StringView){response.length, response.data});
 
     if (json_err != JSON_OK) {
         LOG_ERROR(SV_FMT, SV_ARG(json_err_msg));
@@ -63,7 +63,6 @@ int query(const HttpClient *client, Measurement *measurement) {
     }
 
     const JsonObject item = json_get_array_s(&root->object, "Items")->items[0].object;
-    // TODO make this lambda properly
 
     const String *humidity = json_get_string_s(json_get_object_s(&item, "humidity"), "N");
     const String *temperature = json_get_string_s(json_get_object_s(&item, "temperature"), "N");
@@ -80,40 +79,36 @@ int query(const HttpClient *client, Measurement *measurement) {
     return 0;
 }
 
-String handler(Arena *arena, Arena *string_arena, const HttpClient client, const JsonValue *event) {
+String handler(Arena *global_arena, Arena *arena, const HttpClient client, const JsonValue *event) {
     const String *raw_path = json_get_string_s(&event->object, "rawPath");
     const JsonObject *query_string_params = json_get_object_s(&event->object, "queryStringParameters");
     const String *api_key = json_get_string_s(query_string_params, "api_key");
 
     if (!api_key || !nts_equals(*api_key, nts_on_cstr(get_env_or_fatal("API_KEY")))) {
-        return cstr_copy_to_arena(string_arena, ACCESS_DENIED_RESPONSE);
+        return cstr_copy_to_arena(arena, ACCESS_DENIED_RESPONSE);
     }
 
     Measurement measurement;
-    query(&client, &measurement);
-    const String measurement_string = nts_create_formatted(string_arena,
+    query(arena, &client, &measurement);
+    const String measurement_string = nts_create_formatted(arena,
                                                            "Humidity: %.1f%%<p>"
                                                            "Temperature: %.1f °C",
                                                            measurement.humidity, measurement.temperature);
 
-    const String html = nts_create_formatted(string_arena, BASE_HTML, SV_ARG(measurement_string));
+    const String html = nts_create_formatted(arena, BASE_HTML, SV_ARG(measurement_string));
 
-    JsonArena json_arena = json_arena_create(64 * 1024, 64 * 1024);
     JsonObject response_object = {0};
-    json_obj_add(&json_arena, &response_object, "statusCode", json_number(200));
-    json_obj_add(&json_arena, &response_object, "body", json_string(html));
+    json_obj_add(arena, &response_object, "statusCode", json_number(200));
+    json_obj_add(arena, &response_object, "body", json_string(html));
 
     JsonObject headers_object = {0};
-    json_obj_add_string(&json_arena, &headers_object, "Content-Type", "text/html;charset=utf-8");
-    json_obj_add(&json_arena, &response_object, "headers", json_object(headers_object));
+    json_obj_add_string(arena, &headers_object, "Content-Type", "text/html;charset=utf-8");
+    json_obj_add(arena, &response_object, "headers", json_object(headers_object));
 
     const JsonValue response_json = json_object(response_object);
 
-    StringBuilder sb = sb_create_and_borrow_arena(string_arena);
+    StringBuilder sb = sb_create_and_borrow_arena(arena);
     json_generate_pretty(&sb, &response_json, 4);
     const String response = sb_complete_as_nts_and_release_arena(&sb);
-    json_arena_destroy(&json_arena);
     return response;
 }
-
-// TODO ability to use JsonArena with existing arenas. Since JsonArena holds subarenas by values doesn't work.
