@@ -70,7 +70,7 @@ static void test_json_build_generate() {
         char number_as_string[8];
         sprintf(number_as_string, "%d", i);
 
-        json_obj_add(&arena, root_obj, number_as_string, json_number(i));
+        jsonobj_add(&arena, root_obj, number_as_string, json_number(i));
     }
 
     JsonArray array = {0};
@@ -89,33 +89,33 @@ static void test_json_build_generate() {
 
     DA_APPEND(&arena, &array, json_string(cstr_copy_to_arena(&arena, "abc")));
 
-    json_obj_add(&arena, root_obj, "array", json_array(array));
+    jsonobj_add(&arena, root_obj, "array", json_array(array));
 
     {
         JsonObject query = {0};
-        json_obj_add_string(&arena, &query, "TableName", "MeasurementsTable");
-        json_obj_add(&arena, &query, "Limit", json_number(1));
-        json_obj_add_string(&arena, &query, "KeyConditionExpression", "device_id = :d");
+        jsonobj_add_string(&arena, &query, "TableName", "MeasurementsTable");
+        jsonobj_add(&arena, &query, "Limit", json_number(1));
+        jsonobj_add_string(&arena, &query, "KeyConditionExpression", "device_id = :d");
 
         {
             JsonObject pk_ref = {0};
             {
                 JsonObject pk = {0};
-                json_obj_add_string(&arena, &pk, "S", "picotherm/1");
-                json_obj_add(&arena, &pk_ref, ":pk", json_object(pk));
+                jsonobj_add_string(&arena, &pk, "S", "picotherm/1");
+                jsonobj_add(&arena, &pk_ref, ":pk", json_object(pk));
             }
-            json_obj_add(&arena, &query, "ExpressionAttributeValues", json_object(pk_ref));
+            jsonobj_add(&arena, &query, "ExpressionAttributeValues", json_object(pk_ref));
         }
 
-        json_obj_add(&arena, &query, "ScanIndexForward", json_bool(false));
-        json_obj_add(&arena, root_obj, "Query", json_object(query));
+        jsonobj_add(&arena, &query, "ScanIndexForward", json_bool(false));
+        jsonobj_add(&arena, root_obj, "Query", json_object(query));
     }
 
-    json_obj_add_string(&arena, root_obj, "Unicode character with 2 bytes", "π");
-    json_obj_add_string(&arena, root_obj, "Unicode character with 3 bytes", "歌");
-    json_obj_add_string(&arena, root_obj, "Unicode character with 4 bytes", "𝄞");
-    json_obj_add_string(&arena, root_obj, "Emoji", "⁶🤷‍♂️⁷");
-    json_obj_add_string(&arena, root_obj, "Reverse solidus escapes", "\" \\ \b \f \n \r \t");
+    jsonobj_add_string(&arena, root_obj, "Unicode character with 2 bytes", "π");
+    jsonobj_add_string(&arena, root_obj, "Unicode character with 3 bytes", "歌");
+    jsonobj_add_string(&arena, root_obj, "Unicode character with 4 bytes", "𝄞");
+    jsonobj_add_string(&arena, root_obj, "Emoji", "⁶🤷‍♂️⁷");
+    jsonobj_add_string(&arena, root_obj, "Reverse solidus escapes", "\" \\ \b \f \n \r \t");
     {
         StringBuilder sb = sb_create_and_borrow_arena(&arena);
         for (char i = 31; i >= 0; i--) {
@@ -123,7 +123,7 @@ static void test_json_build_generate() {
             if (i > 0) sb_append_char(&sb, ' ');
         }
 
-        json_obj_add(&arena, root_obj, "Must escape control characters",
+        jsonobj_add(&arena, root_obj, "Must escape control characters",
                      json_string(sb_complete_as_nts_and_release_arena(&sb)));
     }
 
@@ -141,15 +141,15 @@ static void test_json_build_generate() {
     assert(json_string.length == strlen(TEST_JSON_STRING));
     assert(memcmp(json_string.chars, TEST_JSON_STRING, json_string.length) == 0);
 
-    const double *six_seven = json_get_number_s(root_obj, "67");
+    const double *six_seven = jsonobj_get_number_s(root_obj, "67");
     assert(six_seven);
     assert(*six_seven == 67);
 
     {
-        const JsonObject *query = json_get_object_s(root_obj, "Query");
-        const JsonObject *attribute_values = json_get_object_s(query, "ExpressionAttributeValues");
-        const JsonObject *pk_obj = json_get_object_s(attribute_values, ":pk");
-        const String *device_id = json_get_string_s(pk_obj, "S");
+        const JsonObject *query = jsonobj_get_object_s(root_obj, "Query");
+        const JsonObject *attribute_values = jsonobj_get_object_s(query, "ExpressionAttributeValues");
+        const JsonObject *pk_obj = jsonobj_get_object_s(attribute_values, ":pk");
+        const String *device_id = jsonobj_get_string_s(pk_obj, "S");
         assert(sv_equals(sv_on_cstr("picotherm/1"), sv_on_nts(*device_id)));
     }
 

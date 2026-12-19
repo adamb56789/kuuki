@@ -98,23 +98,29 @@ JsonValue json_string(String string);
 JsonValue json_number(double number);
 JsonValue json_bool(bool boolean);
 JsonValue json_null();
-void json_obj_add(Arena *arena, JsonObject *object, const char *name, JsonValue value);
-void json_obj_add_string(Arena *arena, JsonObject *object, const char *name, const char *value);
+void jsonobj_add(Arena *arena, JsonObject *object, const char *name, JsonValue value);
+void jsonobj_add_string(Arena *arena, JsonObject *object, const char *name, const char *value);
 
 // ==================== Accessing JSON structures ====================
 
-JsonValue *json_get(const JsonObject *object, StringView name);
-JsonObject *json_get_object(const JsonObject *object, StringView name);
-JsonArray *json_get_array(const JsonObject *object, StringView name);
-String *json_get_string(const JsonObject *object, StringView name);
-double *json_get_number(const JsonObject *object, StringView name);
-bool *json_get_bool(const JsonObject *object, StringView name);
-JsonValue *json_get_s(const JsonObject *object, const char *name);
-JsonObject *json_get_object_s(const JsonObject *object, const char *name);
-JsonArray *json_get_array_s(const JsonObject *object, const char *name);
-String *json_get_string_s(const JsonObject *object, const char *name);
-double *json_get_number_s(const JsonObject *object, const char *name);
-bool *json_get_bool_s(const JsonObject *object, const char *name);
+JsonValue *jsonobj_get(const JsonObject *object, StringView name);
+JsonObject *jsonobj_get_object(const JsonObject *object, StringView name);
+JsonArray *jsonobj_get_array(const JsonObject *object, StringView name);
+String *jsonobj_get_string(const JsonObject *object, StringView name);
+double *jsonobj_get_number(const JsonObject *object, StringView name);
+bool *jsonobj_get_bool(const JsonObject *object, StringView name);
+JsonValue *jsonobj_get_s(const JsonObject *object, const char *name);
+JsonObject *jsonobj_get_object_s(const JsonObject *object, const char *name);
+JsonArray *jsonobj_get_array_s(const JsonObject *object, const char *name);
+String *jsonobj_get_string_s(const JsonObject *object, const char *name);
+double *jsonobj_get_number_s(const JsonObject *object, const char *name);
+bool *jsonobj_get_bool_s(const JsonObject *object, const char *name);
+JsonValue *jsonarr_get(const JsonArray *array, size_t index);
+JsonObject *jsonarr_get_object(const JsonArray *array, size_t index);
+JsonArray *jsonarr_get_array(const JsonArray *array, size_t index);
+String *jsonarr_get_string(const JsonArray *array, size_t index);
+double *jsonarr_get_number(const JsonArray *array, size_t index);
+bool *jsonarr_get_bool(const JsonArray *array, size_t index);
 
 // ==================== Parsing and generating JSON ====================
 
@@ -194,12 +200,12 @@ JsonValue json_number(const double number) { return (JsonValue){JSON_NUMBER, .nu
 JsonValue json_bool(const bool boolean) { return (JsonValue){JSON_BOOLEAN, .boolean = boolean}; }
 JsonValue json_null() { return (JsonValue){JSON_NULL}; }
 
-void json_obj_add(Arena *arena, JsonObject *object, const char *name, const JsonValue value) {
+void jsonobj_add(Arena *arena, JsonObject *object, const char *name, const JsonValue value) {
     const JsonMember member = {cstr_copy_to_arena(arena, name), value};
     DA_APPEND(arena, object, member);
 }
 
-void json_obj_add_string(Arena *arena, JsonObject *object, const char *name, const char *value) {
+void jsonobj_add_string(Arena *arena, JsonObject *object, const char *name, const char *value) {
     const String str = cstr_copy_to_arena(arena, value);
     const JsonMember member = {cstr_copy_to_arena(arena, name), json_string(str)};
     DA_APPEND(arena, object, member);
@@ -696,7 +702,7 @@ enum JsonError json_parse(Arena *arena, JsonValue **result, String *error_messag
 
 // ==================== Reading JSON structures ====================
 
-JsonValue *json_get(const JsonObject *object, const StringView name) {
+JsonValue *jsonobj_get(const JsonObject *object, const StringView name) {
     if (object == NULL) return NULL;
     for (size_t i = 0; i < object->count; ++i) {
         if (sv_equals(name, sv_on_nts(object->items[i].name))) return &object->items[i].value;
@@ -704,52 +710,90 @@ JsonValue *json_get(const JsonObject *object, const StringView name) {
     return NULL;
 }
 
-JsonObject *json_get_object(const JsonObject *object, const StringView name) {
-    JsonValue *m = json_get(object, name);
-    if (!m) return NULL;
-    if (m->type == JSON_OBJECT) return &m->object;
+JsonObject *jsonobj_get_object(const JsonObject *object, const StringView name) {
+    JsonValue *val = jsonobj_get(object, name);
+    if (!val) return NULL;
+    if (val->type == JSON_OBJECT) return &val->object;
     return NULL;
 }
-JsonArray *json_get_array(const JsonObject *object, const StringView name) {
-    JsonValue *m = json_get(object, name);
-    if (!m) return NULL;
-    if (m->type == JSON_ARRAY) return &m->array;
+JsonArray *jsonobj_get_array(const JsonObject *object, const StringView name) {
+    JsonValue *val = jsonobj_get(object, name);
+    if (!val) return NULL;
+    if (val->type == JSON_ARRAY) return &val->array;
     return NULL;
 }
-String *json_get_string(const JsonObject *object, const StringView name) {
-    JsonValue *m = json_get(object, name);
-    if (!m) return NULL;
-    if (m->type == JSON_STRING) return &m->string;
+String *jsonobj_get_string(const JsonObject *object, const StringView name) {
+    JsonValue *val = jsonobj_get(object, name);
+    if (!val) return NULL;
+    if (val->type == JSON_STRING) return &val->string;
     return NULL;
 }
-double *json_get_number(const JsonObject *object, const StringView name) {
-    JsonValue *m = json_get(object, name);
-    if (!m) return NULL;
-    if (m->type == JSON_NUMBER) return &m->number;
+double *jsonobj_get_number(const JsonObject *object, const StringView name) {
+    JsonValue *val = jsonobj_get(object, name);
+    if (!val) return NULL;
+    if (val->type == JSON_NUMBER) return &val->number;
     return NULL;
 }
-bool *json_get_bool(const JsonObject *object, const StringView name) {
-    JsonValue *m = json_get(object, name);
-    if (!m) return NULL;
-    if (m->type == JSON_BOOLEAN) return &m->boolean;
+bool *jsonobj_get_bool(const JsonObject *object, const StringView name) {
+    JsonValue *val = jsonobj_get(object, name);
+    if (!val) return NULL;
+    if (val->type == JSON_BOOLEAN) return &val->boolean;
     return NULL;
 }
 
-JsonValue *json_get_s(const JsonObject *object, const char *name) { return json_get(object, sv_on_cstr(name)); }
+JsonValue *jsonobj_get_s(const JsonObject *object, const char *name) { return jsonobj_get(object, sv_on_cstr(name)); }
 
-JsonObject *json_get_object_s(const JsonObject *object, const char *name) {
-    return json_get_object(object, sv_on_cstr(name));
+JsonObject *jsonobj_get_object_s(const JsonObject *object, const char *name) {
+    return jsonobj_get_object(object, sv_on_cstr(name));
 }
-JsonArray *json_get_array_s(const JsonObject *object, const char *name) {
-    return json_get_array(object, sv_on_cstr(name));
+JsonArray *jsonobj_get_array_s(const JsonObject *object, const char *name) {
+    return jsonobj_get_array(object, sv_on_cstr(name));
 }
-String *json_get_string_s(const JsonObject *object, const char *name) {
-    return json_get_string(object, sv_on_cstr(name));
+String *jsonobj_get_string_s(const JsonObject *object, const char *name) {
+    return jsonobj_get_string(object, sv_on_cstr(name));
 }
-double *json_get_number_s(const JsonObject *object, const char *name) {
-    return json_get_number(object, sv_on_cstr(name));
+double *jsonobj_get_number_s(const JsonObject *object, const char *name) {
+    return jsonobj_get_number(object, sv_on_cstr(name));
 }
-bool *json_get_bool_s(const JsonObject *object, const char *name) { return json_get_bool(object, sv_on_cstr(name)); }
+bool *jsonobj_get_bool_s(const JsonObject *object, const char *name) {
+    return jsonobj_get_bool(object, sv_on_cstr(name));
+}
+
+JsonValue *jsonarr_get(const JsonArray *array, const size_t index) {
+    if (array == NULL || index >= array->count) return NULL;
+    return array->items + index;
+}
+
+JsonObject *jsonarr_get_object(const JsonArray *array, const size_t index) {
+    JsonValue *val = jsonarr_get(array, index);
+    if (!val) return NULL;
+    if (val->type == JSON_OBJECT) return &val->object;
+    return NULL;
+}
+JsonArray *jsonarr_get_array(const JsonArray *array, const size_t index) {
+    JsonValue *val = jsonarr_get(array, index);
+    if (!val) return NULL;
+    if (val->type == JSON_ARRAY) return &val->array;
+    return NULL;
+}
+String *jsonarr_get_string(const JsonArray *array, const size_t index) {
+    JsonValue *val = jsonarr_get(array, index);
+    if (!val) return NULL;
+    if (val->type == JSON_STRING) return &val->string;
+    return NULL;
+}
+double *jsonarr_get_number(const JsonArray *array, const size_t index) {
+    JsonValue *val = jsonarr_get(array, index);
+    if (!val) return NULL;
+    if (val->type == JSON_NUMBER) return &val->number;
+    return NULL;
+}
+bool *jsonarr_get_bool(const JsonArray *array, const size_t index) {
+    JsonValue *val = jsonarr_get(array, index);
+    if (!val) return NULL;
+    if (val->type == JSON_BOOLEAN) return &val->boolean;
+    return NULL;
+}
 
 // ==================== Generating JSON from a structure ====================
 

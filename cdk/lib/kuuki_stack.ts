@@ -20,7 +20,6 @@ export class KuukiStack extends Stack {
                     sortKey: {name: "PK", type: AttributeType.STRING},
                 }
             ],
-            timeToLiveAttribute: "ttl",
             deletionProtection: true,
             pointInTimeRecoverySpecification: {
                 pointInTimeRecoveryEnabled: true

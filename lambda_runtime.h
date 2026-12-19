@@ -39,7 +39,8 @@ typedef struct {
 } HttpClient;
 
 const char *get_env_or_fatal(const char *name);
-int perform_dynamodb(const HttpClient *client, const char *operation, char *input);
+// Returns null on failure
+JsonObject *perform_dynamodb(Arena *arena, const HttpClient *client, const char *operation, char *input);
 String handler(Arena *global_arena, Arena *arena, const HttpClient *client, const JsonValue *event);
 
 #ifdef LAMBDA_RUNTIME_IMPLEMENTATION
@@ -169,7 +170,7 @@ static int perform_http(const HttpClient *client, struct curl_slist *headers) {
     return (int)http_code;
 }
 
-int perform_dynamodb(const HttpClient *client, const char *operation, char *input) {
+JsonObject *perform_dynamodb(Arena *arena, const HttpClient *client, const char *operation, char *input) {
     struct curl_slist *headers = NULL;
     headers = curl_slist_append(headers, CONTENT_TYPE_JSON_HEADER);
     headers = curl_slist_append(headers, operation);
@@ -179,7 +180,29 @@ int perform_dynamodb(const HttpClient *client, const char *operation, char *inpu
     curl_easy_setopt(client->handle, CURLOPT_URL, DYNAMODB_ENDPOINT);
     curl_easy_setopt(client->handle, CURLOPT_POSTFIELDS, input);
 
-    return perform_http(client, headers);
+    const int http_code = perform_http(client, headers);
+    const CurlResponse response = *client->response_data;
+    if (http_code > 200) {
+        LOG_ERROR("DynamoDB %s returned code %d: %.*s", operation, http_code, (int)response.length, response.data);
+        return NULL;
+    }
+
+    JsonValue *root;
+    String json_err_msg;
+    const enum JsonError json_err =
+        json_parse(arena, &root, &json_err_msg, (StringView){response.length, response.data});
+
+    if (json_err != JSON_OK) {
+        LOG_ERROR("Failed to parse DynamoDB %s response: " SV_FMT, operation, SV_ARG(json_err_msg));
+        return NULL;
+    }
+
+    if (root->type != JSON_OBJECT) {
+        LOG_ERROR("DynamoDB %s response was not a JSON object ", operation);
+        return NULL;
+    }
+
+    return &root->object;
 }
 
 static void send_lambda_response(Arena *arena, const HttpClient client, const char *lambda_runtime_endpoint,
