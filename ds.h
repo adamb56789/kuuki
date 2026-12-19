@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -85,7 +86,9 @@ StringView sb_complete_and_release_arena(StringBuilder *sb);
 String sb_complete_as_nts_and_release_arena(StringBuilder *sb);
 StringBuilder *sb_append_char(StringBuilder *sb, char c);
 StringBuilder *sb_append_sv(StringBuilder *sb, StringView sv);
+StringBuilder *sb_append_cstr(StringBuilder *sb, const char *cstr);
 StringBuilder *sb_append_formatted(StringBuilder *sb, const char *format, ...) __attribute__((format(printf, 2, 3)));
+StringBuilder *sb_append_strftime(StringBuilder *sb, const char *format, const struct tm *tm);
 StringView sv_on_nts(String string);
 
 #ifdef DS_IMPLEMENTATION
@@ -168,7 +171,7 @@ String cstr_copy_to_arena(Arena *arena, const char *cstr) {
     const StringView on_cstr = sv_on_cstr(cstr);
 
     StringView sv = {0};
-    sv.chars = arena_alloc_unaligned(arena, on_cstr.length+1);
+    sv.chars = arena_alloc_unaligned(arena, on_cstr.length + 1);
     memcpy(sv.chars, on_cstr.chars, on_cstr.length);
     sv.chars[on_cstr.length] = 0;
     sv.length = on_cstr.length;
@@ -274,6 +277,14 @@ StringBuilder *sb_append_sv(StringBuilder *sb, const StringView sv) {
     return sb;
 }
 
+StringBuilder *sb_append_cstr(StringBuilder *sb, const char *cstr) {
+    const size_t len = strlen(cstr);
+    ARENA_ASSERT(sb->length + len <= sb->capacity);
+    memcpy(sb->chars + sb->length, cstr, len);
+    sb->length += len;
+    return sb;
+}
+
 StringBuilder *sb_append_formatted(StringBuilder *sb, const char *format, ...) {
     va_list args, args_copy;
     va_start(args, format);
@@ -289,6 +300,17 @@ StringBuilder *sb_append_formatted(StringBuilder *sb, const char *format, ...) {
     va_end(args);
 
     // Don't include the null-terminator in the resulting string
+    sb->length += len;
+    return sb;
+}
+
+StringBuilder *sb_append_strftime(StringBuilder *sb, const char *format, const struct tm *tm) {
+    const size_t available = sb->capacity - sb->length;
+
+    const size_t len = strftime(sb->chars + sb->length, available, format, tm);
+
+    ARENA_ASSERT(len > 0);
+
     sb->length += len;
     return sb;
 }

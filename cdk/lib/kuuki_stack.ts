@@ -2,12 +2,31 @@ import {Construct} from "constructs";
 import {Stack, StackProps} from "aws-cdk-lib";
 import {Code, Function as LambdaFunction, FunctionUrlAuthType, Runtime} from "aws-cdk-lib/aws-lambda";
 import * as path from "node:path";
-import {TableV2} from "aws-cdk-lib/aws-dynamodb";
+import {AttributeType, Billing, TableV2} from "aws-cdk-lib/aws-dynamodb";
 import {StringParameter} from "aws-cdk-lib/aws-ssm";
 
 export class KuukiStack extends Stack {
     constructor(scope: Construct, id: string, props?: StackProps) {
         super(scope, id, props);
+
+        const table = new TableV2(this, "UserDeviceTable", {
+            tableName: "UserDevice",
+            partitionKey: {name: "PK", type: AttributeType.STRING},
+            sortKey: {name: "SK", type: AttributeType.STRING},
+            globalSecondaryIndexes: [
+                {
+                    indexName: "by_user",
+                    partitionKey: {name: "user_id", type: AttributeType.STRING},
+                    sortKey: {name: "PK", type: AttributeType.STRING},
+                }
+            ],
+            timeToLiveAttribute: "ttl",
+            deletionProtection: true,
+            pointInTimeRecoverySpecification: {
+                pointInTimeRecoveryEnabled: true
+            },
+            billing: Billing.onDemand(),
+        });
 
         const measurementsTableReference = TableV2.fromTableName(this, "MeasurementsTable", "MeasurementsTable");
         const apiKeyReference = StringParameter.fromStringParameterName(this, "apiKey", "/kuuki/api_key");
@@ -25,6 +44,7 @@ export class KuukiStack extends Stack {
         });
 
         measurementsTableReference.grantReadData(getLatestDataLambda);
+        table.grantReadData(getLatestDataLambda);
         apiKeyReference.grantRead(getLatestDataLambda);
 
         getLatestDataLambda.addFunctionUrl({authType: FunctionUrlAuthType.NONE});

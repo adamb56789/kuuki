@@ -16,6 +16,7 @@
 
 #define LOG_DEBUG(fmt, ...) fprintf(stderr, "[DEBUG] %s:%d: " fmt "\n", __FILE_NAME__, __LINE__, ##__VA_ARGS__)
 #define LOG_INFO(fmt, ...) fprintf(stderr, "[INFO] %s:%d: " fmt "\n", __FILE_NAME__, __LINE__, ##__VA_ARGS__)
+#define LOG_WARN(fmt, ...) fprintf(stderr, "[WARN] %s:%d: " fmt "\n", __FILE_NAME__, __LINE__, ##__VA_ARGS__)
 #define LOG_ERROR(fmt, ...) fprintf(stderr, "[ERROR] %s:%d: " fmt "\n", __FILE_NAME__, __LINE__, ##__VA_ARGS__)
 
 #define FATAL_ERROR(fmt, ...)          \
@@ -39,7 +40,7 @@ typedef struct {
 
 const char *get_env_or_fatal(const char *name);
 int perform_dynamodb(const HttpClient *client, const char *operation, char *input);
-String handler(Arena *global_arena, Arena *arena, HttpClient client, const JsonValue *event);
+String handler(Arena *global_arena, Arena *arena, const HttpClient *client, const JsonValue *event);
 
 #ifdef LAMBDA_RUNTIME_IMPLEMENTATION
 
@@ -229,7 +230,7 @@ int main(int argc, char *argv[]) {
 
     Arena global_arena = arena_create(LAMBDA_GLOBAL_ARENA_CAPACITY, 8);
     Arena handler_arena = arena_create(LAMBDA_INVOCATION_ARENA_CAPACITY, 8);
-    const HttpClient client = init_http_client(&global_arena, &env, LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE);
+    HttpClient client = init_http_client(&global_arena, &env, LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE);
 
     const char *lambda_runtime_endpoint = get_env_or_fatal("AWS_LAMBDA_RUNTIME_API");
     const String next_api_url =
@@ -265,7 +266,7 @@ int main(int argc, char *argv[]) {
             FATAL_ERROR("Failed to parse Lambda event data: " SV_FMT, SV_ARG(error_message));
         }
 
-        const String response = handler(&global_arena, &handler_arena, client, event_data);
+        const String response = handler(&global_arena, &handler_arena, &client, event_data);
         send_lambda_response(&handler_arena, client, lambda_runtime_endpoint, request_id, invocation_id, response);
     }
 }
