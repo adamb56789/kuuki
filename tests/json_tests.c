@@ -70,7 +70,7 @@ static void test_json_build_generate() {
         char number_as_string[8];
         sprintf(number_as_string, "%d", i);
 
-        jsonobj_add(&arena, root_obj, number_as_string, json_number(i));
+        MAP_PUT_NTS(&arena, root_obj, cstr_copy_to_arena(&arena, number_as_string), json_number(i));
     }
 
     JsonArray array = {0};
@@ -89,12 +89,12 @@ static void test_json_build_generate() {
 
     DA_APPEND(&arena, &array, json_string(cstr_copy_to_arena(&arena, "abc")));
 
-    jsonobj_add(&arena, root_obj, "array", json_array(array));
+    MAP_PUT(&arena, root_obj, "array", json_array(array));
 
     {
         JsonObject query = {0};
         jsonobj_add_string(&arena, &query, "TableName", "MeasurementsTable");
-        jsonobj_add(&arena, &query, "Limit", json_number(1));
+        MAP_PUT(&arena, &query, "Limit", json_number(1));
         jsonobj_add_string(&arena, &query, "KeyConditionExpression", "device_id = :d");
 
         {
@@ -102,13 +102,13 @@ static void test_json_build_generate() {
             {
                 JsonObject pk = {0};
                 jsonobj_add_string(&arena, &pk, "S", "picotherm/1");
-                jsonobj_add(&arena, &pk_ref, ":pk", json_object(pk));
+                MAP_PUT(&arena, &pk_ref, ":pk", json_object(pk));
             }
-            jsonobj_add(&arena, &query, "ExpressionAttributeValues", json_object(pk_ref));
+            MAP_PUT(&arena, &query, "ExpressionAttributeValues", json_object(pk_ref));
         }
 
-        jsonobj_add(&arena, &query, "ScanIndexForward", json_bool(false));
-        jsonobj_add(&arena, root_obj, "Query", json_object(query));
+        MAP_PUT(&arena, &query, "ScanIndexForward", json_bool(false));
+        MAP_PUT(&arena, root_obj, "Query", json_object(query));
     }
 
     jsonobj_add_string(&arena, root_obj, "Unicode character with 2 bytes", "π");
@@ -123,7 +123,7 @@ static void test_json_build_generate() {
             if (i > 0) sb_append_char(&sb, ' ');
         }
 
-        jsonobj_add(&arena, root_obj, "Must escape control characters",
+        MAP_PUT(&arena, root_obj, "Must escape control characters",
                      json_string(sb_complete_as_nts_and_release_arena(&sb)));
     }
 

@@ -53,8 +53,8 @@ SV_FMT
 // clang-format on
 
 typedef struct {
-    StringView device_id;
-    StringView location;
+    String device_id;
+    String location;
 } Device;
 
 typedef struct {
@@ -64,49 +64,34 @@ typedef struct {
 } Devices;
 
 int get_devices_by_user(Arena *arena, const HttpClient *client, Devices *devices, const char *user_id) {
-    const String input = nts_create_formatted(arena, JSON_STR({
-                                                  "TableName" : "UserDevice",
-                                                  "IndexName" : "by_user",
-                                                  "KeyConditionExpression" : "user_id = :pk",
-                                                  "ExpressionAttributeValues" : {":pk" : {"S" : "%s"}}
-                                              }),
-                                              user_id);
+    DDBAttributes expression_attribute_values = {0};
+    MAP_PUT(arena, &expression_attribute_values, ":pk", ddb_cstr(user_id));
+    DDBQueryRequest request = {
+        .table_name = nts_on_cstr("UserDevice"),
+        .key_condition_expression = nts_on_cstr("user_id = :pk"),
+        .expression_attribute_values = expression_attribute_values,
+        .index_name = OPTIONAL(nts_on_cstr("by_user")),
+    };
+    DDBQueryResponse response;
+    if (ddb_perform_query(arena, client, request, &response) != 0) ERROR_RET(1, "DDB Query failed");
 
-    const JsonObject *query_response = perform_dynamodb(arena, client, DYNAMODB_QUERY, input.chars);
-    if (!query_response) {
-        LOG_ERROR("DynamoDB Query failed");
-        return 1;
-    }
+    for (int i = 0; i < response.items.count; ++i) {
+        DDBItem item = response.items.items[i];
 
-    const JsonArray *items = jsonobj_get_array_s(query_response, "Items");
-    if (!items) {
-        LOG_ERROR("DynamoDB Query missing Items");
-        return 1;
-    }
+        String *pk = ddb_get_string(item, "PK");
+        if (!pk) ERROR_RET(1, "Device item missing PK");
+        String device_id = *pk;
+        nts_chop_left(&device_id, 7);
 
-    for (int i = 0; i < items->count; ++i) {
-        const JsonObject *device_obj = jsonarr_get_object(items, i);
-        const String *device_id = jsonobj_get_string_s(jsonobj_get_object_s(device_obj, "PK"), "S");
-        if (!device_id) {
-            LOG_ERROR("Item missing PK.S");
+        if (device_id.length < 1) {
+            LOG_ERROR("invalid device_id, PK: " SV_FMT, SV_ARG((*pk)));
             return 1;
         }
 
-        StringView device_id_sv = sv_on_nts(*device_id);
-        sv_chop_left(&device_id_sv, 7);
+        const String *location = ddb_get_string(item, "location");
+        if (!location) { ERROR_RET(1, "Missing location for device: " SV_FMT, SV_ARG(device_id)); }
 
-        if (device_id_sv.length < 1) {
-            LOG_ERROR("invalid device_id, PK: " SV_FMT, SV_ARG((*device_id)));
-            return 1;
-        }
-
-        const String *location = jsonobj_get_string_s(jsonobj_get_object_s(device_obj, "location"), "S");
-        if (!location) {
-            LOG_ERROR("no location found for device: " SV_FMT, SV_ARG(device_id_sv));
-            return 1;
-        }
-
-        const Device device = {device_id_sv, sv_on_nts(*location)};
+        const Device device = {device_id, *location};
         DA_APPEND(arena, devices, device);
     }
 
@@ -114,10 +99,10 @@ int get_devices_by_user(Arena *arena, const HttpClient *client, Devices *devices
 }
 
 typedef struct {
-    float humidity;
-    float temperature;
+    double humidity;
+    double temperature;
     u64 timestamp_ms;
-    StringView location;
+    String location;
 } Measurement;
 
 typedef struct {
@@ -126,42 +111,38 @@ typedef struct {
     size_t capacity;
 } Measurements;
 
-int get_latest_measurement(Arena *arena, const HttpClient *client, Measurement *measurement,
-                           const StringView device_id) {
-    const String input = nts_create_formatted(arena, JSON_STR({
-                                                  "TableName" : "MeasurementsTable",
-                                                  "Limit" : 1,
-                                                  "KeyConditionExpression" : "device_id = :d",
-                                                  "ExpressionAttributeValues" : {":d" : {"S" : "%.*s"}},
-                                                  "ScanIndexForward" : false
-                                              }),
-                                              SV_ARG(device_id));
+int get_latest_measurement(Arena *arena, const HttpClient *client, Measurement *measurement, const String device_id) {
+    DDBAttributes expression_attribute_values = {0};
+    MAP_PUT(arena, &expression_attribute_values, ":d", ddb_string(device_id));
+    DDBQueryRequest request = {
+        .table_name = nts_on_cstr("MeasurementsTable"),
+        .key_condition_expression = nts_on_cstr("device_id = :d"),
+        .expression_attribute_values = expression_attribute_values,
+        .limit = OPTIONAL(1),
+        .scan_index_forward = OPTIONAL(false),
+    };
+    DDBQueryResponse response;
+    if (ddb_perform_query(arena, client, request, &response) != 0) ERROR_RET(1, "DDB Query failed");
 
-    const JsonObject *query_response = perform_dynamodb(arena, client, DYNAMODB_QUERY, input.chars);
-    if (!query_response) {
-        LOG_ERROR("DynamoDB Query failed");
-        return 1;
-    }
-
-    const JsonArray *items = jsonobj_get_array_s(query_response, "Items");
-    const JsonObject *item = jsonarr_get_object(items, 0);
-    if (!item) {
+    if (response.items.count != 1) {
         LOG_WARN("Found no data for device_id: " SV_FMT, SV_ARG(device_id));
         return -1;
     }
 
-    const String *humidity = jsonobj_get_string_s(jsonobj_get_object_s(item, "humidity"), "N");
-    const String *temperature = jsonobj_get_string_s(jsonobj_get_object_s(item, "temperature"), "N");
-    const String *timestamp = jsonobj_get_string_s(jsonobj_get_object_s(item, "time"), "N");
+    DDBItem item = response.items.items[0];
+
+    const double *humidity = ddb_get_number(item, "humidity");
+    const double *temperature = ddb_get_number(item, "temperature");
+    const double *timestamp = ddb_get_number(item, "time");
 
     if (!humidity || !temperature || !timestamp) {
-        LOG_WARN("Found no data for device_id: " SV_FMT, SV_ARG(device_id));
+        LOG_WARN("Missing data for device_id: " SV_FMT, SV_ARG(device_id));
         return -1;
     }
 
-    measurement->humidity = strtof(humidity->chars, NULL);
-    measurement->temperature = strtof(temperature->chars, NULL);
-    measurement->timestamp_ms = strtol(timestamp->chars, NULL, 10);
+    measurement->humidity = *humidity;
+    measurement->temperature = *temperature;
+    measurement->timestamp_ms = (u64)*timestamp;
     return 0;
 }
 
@@ -258,14 +239,14 @@ String handler(Arena *global_arena, Arena *arena, const HttpClient *client, cons
     if (render_html(arena, measurements, &html)) return cstr_copy_to_arena(arena, INTERNAL_ERROR_RESPONSE);
 
     JsonObject response_object = {0};
-    jsonobj_add(arena, &response_object, "statusCode", json_number(200));
-    jsonobj_add(arena, &response_object, "body", json_string(html));
+    MAP_PUT(arena, &response_object, "statusCode", json_number(200));
+    MAP_PUT(arena, &response_object, "body", json_string(html));
 
     JsonObject headers_object = {0};
     jsonobj_add_string(arena, &headers_object, "Content-Type", "text/html;charset=utf-8");
-    jsonobj_add(arena, &response_object, "headers", json_object(headers_object));
+    MAP_PUT(arena, &response_object, "headers", json_object(headers_object));
 
-    const JsonValue response_json = json_object(response_object);
+    JsonValue response_json = json_object(response_object);
 
     StringBuilder sb_response = sb_create_and_borrow_arena(arena);
     json_generate_pretty(&sb_response, &response_json, 4);

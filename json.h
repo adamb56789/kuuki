@@ -98,8 +98,8 @@ JsonValue json_string(String string);
 JsonValue json_number(double number);
 JsonValue json_bool(bool boolean);
 JsonValue json_null();
-void jsonobj_add(Arena *arena, JsonObject *object, const char *name, JsonValue value);
 void jsonobj_add_string(Arena *arena, JsonObject *object, const char *name, const char *value);
+JsonValue json_value_from_string_map(Arena *arena, StringMap string_map);
 
 // ==================== Accessing JSON structures ====================
 
@@ -125,8 +125,8 @@ bool *jsonarr_get_bool(const JsonArray *array, size_t index);
 // ==================== Parsing and generating JSON ====================
 
 enum JsonError json_parse(Arena *arena, JsonValue **result, String *error_message, StringView json_sv);
-enum JsonError json_generate(StringBuilder *sb, const JsonValue *value);
-enum JsonError json_generate_pretty(StringBuilder *sb, const JsonValue *value, int pretty_width);
+enum JsonError json_generate(StringBuilder *sb, JsonValue *value);
+enum JsonError json_generate_pretty(StringBuilder *sb, JsonValue *value, int pretty_width);
 
 #ifdef JSON_IMPLEMENTATION
 
@@ -200,15 +200,17 @@ JsonValue json_number(const double number) { return (JsonValue){JSON_NUMBER, .nu
 JsonValue json_bool(const bool boolean) { return (JsonValue){JSON_BOOLEAN, .boolean = boolean}; }
 JsonValue json_null() { return (JsonValue){JSON_NULL}; }
 
-void jsonobj_add(Arena *arena, JsonObject *object, const char *name, const JsonValue value) {
-    const JsonMember member = {cstr_copy_to_arena(arena, name), value};
-    DA_APPEND(arena, object, member);
-}
-
 void jsonobj_add_string(Arena *arena, JsonObject *object, const char *name, const char *value) {
     const String str = cstr_copy_to_arena(arena, value);
-    const JsonMember member = {cstr_copy_to_arena(arena, name), json_string(str)};
-    DA_APPEND(arena, object, member);
+    MAP_PUT_NTS(arena, object, cstr_copy_to_arena(arena, name), json_string(str));
+}
+
+JsonValue json_value_from_string_map(Arena *arena, const StringMap string_map) {
+    JsonObject obj = {0};
+    for (int i = 0; i < string_map.count; ++i) {
+        MAP_PUT_NTS(arena, &obj, string_map.items[i].name, json_string(string_map.items[i].value));
+    }
+    return json_object(obj);
 }
 
 // ==================== Lexing JSON ====================
@@ -892,9 +894,9 @@ static enum JsonError json_generate_inner(StringBuilder *sb, const JsonValue *va
     return JSON_OK;
 }
 
-enum JsonError json_generate(StringBuilder *sb, const JsonValue *value) { return json_generate_inner(sb, value, 0, 0); }
+enum JsonError json_generate(StringBuilder *sb, JsonValue *value) { return json_generate_inner(sb, value, 0, 0); }
 
-enum JsonError json_generate_pretty(StringBuilder *sb, const JsonValue *value, const int pretty_width) {
+enum JsonError json_generate_pretty(StringBuilder *sb, JsonValue *value, const int pretty_width) {
     return json_generate_inner(sb, value, pretty_width, 0);
 }
 

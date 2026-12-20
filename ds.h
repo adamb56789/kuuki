@@ -59,6 +59,17 @@ typedef struct String {
     char *chars;
 } String;
 
+typedef struct {
+    String name;
+    String value;
+} StringKeyValue;
+
+typedef struct {
+    StringKeyValue *items;
+    size_t count;
+    size_t capacity;
+} StringMap;
+
 typedef struct StringBuilder {
     Arena *arena;
     size_t length;
@@ -76,6 +87,7 @@ StringView sv_copy_to_arena(Arena *arena, StringView sv);
 String cstr_copy_to_arena(Arena *arena, const char *cstr);
 String nts_create_formatted(Arena *arena, const char *format, ...) __attribute__((format(printf, 2, 3)));
 void sv_chop_left(StringView *sv, size_t n);
+void nts_chop_left(String *s, size_t n);
 bool sv_equals(StringView sv1, StringView sv2);
 bool nts_equals(String s1, String s2);
 // Transfer ownership of the remaining memory in arena to the StringBuilder
@@ -90,6 +102,46 @@ StringBuilder *sb_append_cstr(StringBuilder *sb, const char *cstr);
 StringBuilder *sb_append_formatted(StringBuilder *sb, const char *format, ...) __attribute__((format(printf, 2, 3)));
 StringBuilder *sb_append_strftime(StringBuilder *sb, const char *format, const struct tm *tm);
 StringView sv_on_nts(String string);
+
+#define MAP_PUT_NTS(arena, map, key, val)          \
+    do {                                       \
+        __auto_type _map = (map);              \
+        __auto_type _arena = (arena);          \
+        __auto_type _val = (val);              \
+        __typeof__(_map->items[0]) _member = { \
+            .name = (key),                     \
+            .value = (_val),                   \
+        };                                     \
+        DA_APPEND(_arena, _map, _member);      \
+    } while (0)
+
+#define MAP_PUT(arena, map, key, val)     \
+    do {                                       \
+        __auto_type _map = (map);              \
+        __auto_type _arena = (arena);          \
+        __auto_type _val = (val);              \
+        __typeof__(_map->items[0]) _member = { \
+            .name = (nts_on_cstr(key)),        \
+            .value = (_val),                   \
+        };                                     \
+        DA_APPEND(_arena, _map, _member);      \
+    } while (0)
+
+#define MAP_GET(map, key)                                                           \
+    ({                                                                              \
+        __typeof__(&(map)->items[0].value) _val = NULL;                             \
+        if ((map) != NULL) {                                                        \
+            for (size_t _i = 0; _i < (map)->count; ++_i) {                          \
+                if (sv_equals(sv_on_cstr(key), sv_on_nts((map)->items[_i].name))) { \
+                    _val = &(map)->items[_i].value;                                 \
+                    break;                                                          \
+                }                                                                   \
+            }                                                                       \
+        }                                                                           \
+        _val;                                                                       \
+    })
+
+#define OPTIONAL(val) {true, val}
 
 #ifdef DS_IMPLEMENTATION
 
@@ -202,6 +254,12 @@ void sv_chop_left(StringView *sv, const size_t n) {
     const size_t chop_amount = n > sv->length ? sv->length : n;
     sv->chars += chop_amount;
     sv->length -= chop_amount;
+}
+
+void nts_chop_left(String *s, const size_t n) {
+    const size_t chop_amount = n > s->length ? s->length : n;
+    s->chars += chop_amount;
+    s->length -= chop_amount;
 }
 
 bool sv_equals(const StringView sv1, const StringView sv2) {
