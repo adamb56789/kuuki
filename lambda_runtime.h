@@ -25,11 +25,13 @@
         exit(1);                       \
     } while (0)
 
-#define CHECK(condition, statement, fmt, ...)                                                \
-    if (condition) {                                                                         \
-        fprintf(stderr, "[ERROR] %s:%d: " fmt "\n", __FILE_NAME__, __LINE__, ##__VA_ARGS__); \
-        statement;                                                                           \
-    }
+#define CHECK(condition, statement, fmt, ...)                                                    \
+    do {                                                                                         \
+        if (condition) {                                                                         \
+            fprintf(stderr, "[ERROR] %s:%d: " fmt "\n", __FILE_NAME__, __LINE__, ##__VA_ARGS__); \
+            statement;                                                                           \
+        }                                                                                        \
+    } while (0)
 
 typedef struct {
     char *data;
@@ -247,13 +249,13 @@ static void curl_set_default_options(const HttpClient *client) {
 #endif
 }
 
-static void curl_set_aws_options(const HttpClient *client, struct curl_slist *headers) {
+static struct curl_slist *curl_set_aws_options(const HttpClient *client, struct curl_slist *headers) {
     curl_set_default_options(client);
 
     curl_easy_setopt(client->handle, CURLOPT_AWS_SIGV4, "aws:amz");
     curl_easy_setopt(client->handle, CURLOPT_USERPWD, client->userpwd);
 
-    headers = curl_slist_append(headers, client->session_token_header);
+    return curl_slist_append(headers, client->session_token_header);
 }
 
 // The memory for the returned struct is associated with the easy handle and
@@ -286,7 +288,8 @@ static int perform_http(const HttpClient *client, struct curl_slist *headers) {
 
     curl_slist_free_all(headers);
 
-    CHECK(curl_code != CURLE_OK, return 999, "curl failed with code: %d - %s", curl_code, curl_easy_strerror(curl_code))
+    CHECK(curl_code != CURLE_OK, return 999, "curl failed with code: %d - %s", curl_code,
+          curl_easy_strerror(curl_code));
     long http_code;
     curl_easy_getinfo(client->handle, CURLINFO_RESPONSE_CODE, &http_code);
     return (int)http_code;
@@ -327,7 +330,7 @@ JsonObject *perform_dynamodb(Arena *arena, const HttpClient *client, const char 
     headers = curl_slist_append(headers, CONTENT_TYPE_JSON_HEADER);
     headers = curl_slist_append(headers, operation);
 
-    curl_set_aws_options(client, headers);
+    headers = curl_set_aws_options(client, headers);
 
     curl_easy_setopt(client->handle, CURLOPT_URL, DYNAMODB_ENDPOINT);
     curl_easy_setopt(client->handle, CURLOPT_POSTFIELDS, input);
@@ -335,7 +338,7 @@ JsonObject *perform_dynamodb(Arena *arena, const HttpClient *client, const char 
     const int http_code = perform_http(client, headers);
     const CurlResponse response = *client->response_data;
     CHECK(http_code > 200, return NULL, "%s returned code %d: %.*s", operation, http_code, (int)response.length,
-          response.data)
+          response.data);
 
     JsonValue *root;
     String json_err_msg;
@@ -449,9 +452,8 @@ int ddb_perform_get_item(Arena *arena, const HttpClient *client, const DDBGetIte
 
     JsonValue request_json_value = json_object(request_obj);
 
-    StringBuilder sb = sb_create_and_borrow_arena(arena);
-    json_generate_pretty(&sb, &request_json_value, 4);
-    const String request_json = sb_complete_as_nts_and_release_arena(&sb);
+    String request_json;
+    json_generate(arena, &request_json, &request_json_value);
 
     const JsonObject *response = perform_dynamodb(arena, client, DYNAMODB_GET_ITEM, request_json.chars);
     if (!response) return 1;
@@ -496,10 +498,8 @@ int ddb_perform_query(Arena *arena, const HttpClient *client, DDBQueryRequest re
 
     JsonValue request_json_value = json_object(req_obj);
 
-    StringBuilder sb = sb_create_and_borrow_arena(arena);
-    json_generate_pretty(&sb, &request_json_value, 4);
-
-    const String request_json = sb_complete_as_nts_and_release_arena(&sb);
+    String request_json;
+    json_generate(arena, &request_json, &request_json_value);
 
     const JsonObject *result = perform_dynamodb(arena, client, DYNAMODB_QUERY, request_json.chars);
     if (!result) return 1;
@@ -556,16 +556,6 @@ int ddb_perform_query(Arena *arena, const HttpClient *client, DDBQueryRequest re
 
 static void send_lambda_response(Arena *arena, const HttpClient client, const char *lambda_runtime_endpoint,
                                  const String request_id, const String invocation_id, LambdaResponse result) {
-    curl_set_default_options(&client);
-
-    const String response_url =
-        nts_create_formatted(arena, "http://%s/2018-06-01/runtime/invocation/" SV_FMT "/%s", lambda_runtime_endpoint,
-                             SV_ARG(request_id), result.ok ? "response" : "error");
-    curl_easy_setopt(client.handle, CURLOPT_URL, response_url.chars);
-
-    const String invocation_id_header =
-        nts_create_formatted(arena, "%s: " SV_FMT, INVOCATION_ID_HEADER_NAME, SV_ARG(invocation_id));
-
     JsonValue response_json;
     if (result.ok) {
         response_json = result.value;
@@ -576,9 +566,24 @@ static void send_lambda_response(Arena *arena, const HttpClient client, const ch
         response_json = json_object(error_object);
     }
 
-    StringBuilder sb_response = sb_create_and_borrow_arena(arena);
-    json_generate(&sb_response, &response_json);
-    String response_data = sb_complete_as_nts_and_release_arena(&sb_response);
+    String response_data;
+    const enum JsonError generate_error = json_generate(arena, &response_data, &response_json);
+    if (generate_error != JSON_OK) {
+        LOG_ERROR("Failed to serialize Lambda response to JSON: %s", json_error_get_message(generate_error));
+        response_data =
+            nts_on_cstr(JSON_STR({"errorType" : "InternalServerError", "errorMessage" : "Internal Server Error"}));
+        result.ok = false;
+    }
+
+    curl_set_default_options(&client);
+
+    const String response_url =
+        nts_create_formatted(arena, "http://%s/2018-06-01/runtime/invocation/" SV_FMT "/%s", lambda_runtime_endpoint,
+                             SV_ARG(request_id), result.ok ? "response" : "error");
+    curl_easy_setopt(client.handle, CURLOPT_URL, response_url.chars);
+
+    const String invocation_id_header =
+        nts_create_formatted(arena, "%s: " SV_FMT, INVOCATION_ID_HEADER_NAME, SV_ARG(invocation_id));
 
     LOG_INFO("Response data: " SV_FMT, SV_ARG(response_data));
     curl_easy_setopt(client.handle, CURLOPT_POSTFIELDS, response_data.chars);

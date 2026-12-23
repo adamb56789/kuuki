@@ -179,7 +179,7 @@ int render_html(const Measurements measurements, String *html) {
                 time_t seconds = (time_t)(m.timestamp_ms / 1000);
 
                 const struct tm *tm = localtime(&seconds);
-                CHECK(!tm, return 1, "localtime() failed")
+                CHECK(!tm, return 1, "localtime() failed");
 
                 sb_append_strftime(&sb, "%Y-%m-%d, %H:%M:%S", tm);
                 sb_append_cstr(&sb,

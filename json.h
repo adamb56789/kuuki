@@ -88,7 +88,7 @@ typedef struct Token {
 
 #define JSON_STR(...) #__VA_ARGS__
 
-char *error_get_message(enum JsonError err);
+char *json_error_get_message(enum JsonError err);
 
 // ==================== Creating JSON structures ====================
 
@@ -125,12 +125,12 @@ bool *jsonarr_get_bool(const JsonArray *array, size_t index);
 // ==================== Parsing and generating JSON ====================
 
 enum JsonError json_parse(Arena *arena, JsonValue **result, String *error_message, StringView json_sv);
-enum JsonError json_generate(StringBuilder *sb, JsonValue *value);
-enum JsonError json_generate_pretty(StringBuilder *sb, JsonValue *value, int pretty_width);
+enum JsonError json_generate(Arena *arena, String *json_string, const JsonValue *value);
+enum JsonError json_generate_pretty(Arena *arena, String *json_string, const JsonValue *value, int pretty_width);
 
 #ifdef JSON_IMPLEMENTATION
 
-char *error_get_message(const enum JsonError err) {
+char *json_error_get_message(const enum JsonError err) {
     switch (err) {
         case JSON_OK:
             return "OK";
@@ -678,7 +678,7 @@ static enum JsonError json_parser_handle_error(const JsonParserState parser, Str
                                                const enum JsonError err) {
     if (error_message) {
         *error_message = nts_create_formatted(parser.arena, "Error parsing JSON at byte %zu: %s",
-                                              parser.json_length - parser.json_sv->length, error_get_message(err));
+                                              parser.json_length - parser.json_sv->length, json_error_get_message(err));
     }
     return err;
 }
@@ -901,10 +901,20 @@ static enum JsonError json_generate_inner(StringBuilder *sb, const JsonValue *va
     return JSON_OK;
 }
 
-enum JsonError json_generate(StringBuilder *sb, JsonValue *value) { return json_generate_inner(sb, value, 0, 0); }
+enum JsonError json_generate(Arena *arena, String *json_string, const JsonValue *value) {
+    StringBuilder sb = sb_create_and_borrow_arena(arena);
+    const enum JsonError err = json_generate_inner(&sb, value, 0, 0);
+    const String str = sb_complete_as_nts_and_release_arena(&sb);
+    if (err == JSON_OK) { *json_string = str; }
+    return err;
+}
 
-enum JsonError json_generate_pretty(StringBuilder *sb, JsonValue *value, const int pretty_width) {
-    return json_generate_inner(sb, value, pretty_width, 0);
+enum JsonError json_generate_pretty(Arena *arena, String *json_string, const JsonValue *value, const int pretty_width) {
+    StringBuilder sb = sb_create_and_borrow_arena(arena);
+    const enum JsonError err = json_generate_inner(&sb, value, pretty_width, 0);
+    const String str = sb_complete_as_nts_and_release_arena(&sb);
+    if (err == JSON_OK) { *json_string = str; }
+    return err;
 }
 
 #endif  // JSON_IMPLEMENTATION

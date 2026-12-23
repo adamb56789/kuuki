@@ -129,12 +129,9 @@ static void test_json_build_generate() {
 
     LOG_INFO("Arena used %zu bytes", arena.used);
 
-    StringBuilder sb = sb_create_and_borrow_arena(&arena);
-
-    const enum JsonError err = json_generate(&sb, &root_val);
+    String json_string;
+    const enum JsonError err = json_generate(&arena, &json_string, &root_val);
     assert(err == JSON_OK);
-
-    const StringView json_string = sb_complete_and_release_arena(&sb);
 
     LOG_INFO("Generated JSON: " SV_FMT, SV_ARG(json_string));
 
@@ -344,7 +341,7 @@ static void test_json_lexer_strings() {
         Token t;
         const enum JsonError err = json_lex_string(&arena, &t, &sv);
         if (err != JSON_OK) {
-            LOG_ERROR(SV_FMT ": %s", SV_ARG(sv), error_get_message(err));
+            LOG_ERROR(SV_FMT ": %s", SV_ARG(sv), json_error_get_message(err));
             assert(err == JSON_OK);
         }
         assert(t.kind == JSON_KIND_STRING);
@@ -386,7 +383,7 @@ static void test_json_lexer_strings() {
         const enum JsonError err = json_lex_string(&arena, &t, &sv);
         if (fail_cases[i].expected != err) {
             LOG_ERROR("For string %s expected '%s' but got %s", fail_cases[i].string,
-                      error_get_message(fail_cases[i].expected), error_get_message(err));
+                      json_error_get_message(fail_cases[i].expected), json_error_get_message(err));
             assert(0);
         }
     }
@@ -445,10 +442,9 @@ static void test_json_parse() {
         assert(err == JSON_OK);
         assert(v->type == JSON_ARRAY);
 
-        StringBuilder sb = sb_create_and_borrow_arena(&arena);
-        json_generate(&sb, v);
-        const StringView output_string = sb_complete_and_release_arena(&sb);
-        assert(sv_equals(sv_on_cstr("[1,false,[],[[[[[\"hello\"]]]]]]"), output_string));
+        String output_string;
+        json_generate(&arena, &output_string, v);
+        assert(nts_equals(nts_on_cstr("[1,false,[],[[[[[\"hello\"]]]]]]"), output_string));
     }
     {
         StringView test_string = sv_on_cstr("[ ]");
@@ -456,10 +452,9 @@ static void test_json_parse() {
         assert(err == JSON_OK);
         assert(v->type == JSON_ARRAY);
 
-        StringBuilder sb = sb_create_and_borrow_arena(&arena);
-        json_generate(&sb, v);
-        const StringView output_string = sb_complete_and_release_arena(&sb);
-        assert(sv_equals(sv_on_cstr("[]"), output_string));
+        String output_string;
+        json_generate(&arena, &output_string, v);
+        assert(nts_equals(nts_on_cstr("[]"), output_string));
     }
     {
         StringView test_string = sv_on_cstr(JSON_STR(
@@ -468,11 +463,10 @@ static void test_json_parse() {
         assert(err == JSON_OK);
         assert(v->type == JSON_OBJECT);
 
-        StringBuilder sb = sb_create_and_borrow_arena(&arena);
-        json_generate(&sb, v);
-        const StringView output_string = sb_complete_and_release_arena(&sb);
-        assert(sv_equals(
-            sv_on_cstr(
+        String output_string;
+        json_generate(&arena, &output_string, v);
+        assert(nts_equals(
+            nts_on_cstr(
                 "{\"hello\":\"world\",\"object\":{\"nested\":1},\"empty\":{},\"more nested\":{\"\":{\"\":[{},67]}}}"),
             output_string));
     }
@@ -485,10 +479,9 @@ static void test_json_parse() {
             assert(0);
         }
 
-        StringBuilder sb = sb_create_and_borrow_arena(&arena);
-        json_generate(&sb, v);
-        const StringView output_string = sb_complete_and_release_arena(&sb);
-        assert(sv_equals(sv_on_cstr(TEST_JSON_STRING), output_string));
+        String output_string;
+        json_generate(&arena, &output_string, v);
+        assert(nts_equals(nts_on_cstr(TEST_JSON_STRING), output_string));
     }
     {
         StringView test_string = sv_on_cstr("[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]");

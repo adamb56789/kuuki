@@ -3,9 +3,8 @@
 #define JSON_IMPLEMENTATION
 #include "../json.h"
 #define LAMBDA_RUNTIME_IMPLEMENTATION
-#include "../lambda_runtime.h"
-
 #include "../get_latest_data.c"
+#include "../lambda_runtime.h"
 
 int main(int argc, char *argv[]) {
     curl_global_init(CURL_GLOBAL_DEFAULT);

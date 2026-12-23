@@ -23,8 +23,13 @@ typedef int64_t i64;
 #ifndef ARENA_ASSERT
 
 #ifdef NDEBUG
-#define ARENA_ASSERT(x) \
-    if (!(x)) { fprintf(stderr, "[ERROR] %s:%d: Arena assert failed: " #x "\n", __FILE_NAME__, __LINE__); }
+#define ARENA_ASSERT(x)                                                                               \
+    do {                                                                                              \
+        if (!(x)) {                                                                                   \
+            fprintf(stderr, "[ERROR] %s:%d: Arena assert failed: " #x "\n", __FILE_NAME__, __LINE__); \
+            exit(1);                                                                                  \
+        }                                                                                             \
+    } while (0)
 #else
 #define ARENA_ASSERT(x) assert(x)
 #endif
