@@ -12,14 +12,14 @@ int main(int argc, char *argv[]) {
     const Creds env = load_creds();
 
     Arena global_arena = arena_create(32 * 1024 * 1024, 8);
-    Arena arena = arena_create(32 * 1024 * 1024, 8);
-    HttpClient client = init_http_client(&global_arena, &env, 8 * 1024 * 1024);
+    Arena invocation_arena = arena_create(32 * 1024 * 1024, 8);
+    const HttpClient http_client = init_http_client(&global_arena, &env, 8 * 1024 * 1024);
 
     const char *input = JSON_STR({"rawPath" : "/", "queryStringParameters" : {"user" : "adam", "api_key" : "key"}});
     JsonValue *event;
-    json_parse(&arena, &event, NULL, sv_on_cstr(input));
+    json_parse(&invocation_arena, &event, NULL, sv_on_cstr(input));
 
-    const String response = handler(&global_arena, &arena, &client, event);
+    const LambdaResponse response = handler(&global_arena, &invocation_arena, &http_client, event);
 
-    LOG_INFO(SV_FMT, SV_ARG(response));
+    LOG_INFO(SV_FMT, SV_ARG(*jsonobj_get_string_s(&response.value.object, "body")));
 }

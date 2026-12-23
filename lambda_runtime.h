@@ -25,11 +25,11 @@
         exit(1);                       \
     } while (0)
 
-#define ERROR_RET(return_val, fmt, ...) \
-    do {                                \
-        LOG_ERROR(fmt, ##__VA_ARGS__);  \
-        return return_val;              \
-    } while (0)
+#define CHECK(condition, statement, fmt, ...)                                                \
+    if (condition) {                                                                         \
+        fprintf(stderr, "[ERROR] %s:%d: " fmt "\n", __FILE_NAME__, __LINE__, ##__VA_ARGS__); \
+        statement;                                                                           \
+    }
 
 typedef struct {
     char *data;
@@ -44,9 +44,19 @@ typedef struct {
     char *session_token_header;  // x-amz-security-token: AWS_SESSION_TOKEN
 } HttpClient;
 
+typedef struct {
+    bool ok;
+    JsonValue value;
+    String error_type;
+    String error_message;
+} LambdaResponse;
+
 const char *get_env_or_fatal(const char *name);
-// Returns null on failure
-String handler(Arena *global_arena, Arena *arena, const HttpClient *client, const JsonValue *event);
+
+LambdaResponse handler(Arena *global_arena, Arena *invocation_arena, const HttpClient *http_client,
+                       const JsonValue *event);
+LambdaResponse lambda_ok(JsonValue value);
+LambdaResponse lambda_failed(const char *error_type, String error_message);
 
 // ==================== AWS shared data types ====================
 
@@ -172,6 +182,12 @@ const char *get_env_or_fatal(const char *name) {
     return value;
 }
 
+LambdaResponse lambda_ok(const JsonValue value) { return (LambdaResponse){.ok = true, .value = value}; }
+
+LambdaResponse lambda_failed(const char *error_type, const String error_message) {
+    return (LambdaResponse){.ok = false, .error_type = nts_on_cstr(error_type), .error_message = error_message};
+}
+
 typedef struct {
     const char *access_key_id;
     const char *secret_access_key;
@@ -238,7 +254,6 @@ static void curl_set_aws_options(const HttpClient *client, struct curl_slist *he
     curl_easy_setopt(client->handle, CURLOPT_USERPWD, client->userpwd);
 
     headers = curl_slist_append(headers, client->session_token_header);
-    curl_easy_setopt(client->handle, CURLOPT_HTTPHEADER, headers);
 }
 
 // The memory for the returned struct is associated with the easy handle and
@@ -266,13 +281,12 @@ static HttpClient init_http_client(Arena *arena, const Creds *env, const size_t 
 }
 
 static int perform_http(const HttpClient *client, struct curl_slist *headers) {
+    if (headers) curl_easy_setopt(client->handle, CURLOPT_HTTPHEADER, headers);
     const CURLcode curl_code = curl_easy_perform(client->handle);
 
     curl_slist_free_all(headers);
 
-    if (curl_code != CURLE_OK) {
-        ERROR_RET(999, "curl failed with code: %d - %s", curl_code, curl_easy_strerror(curl_code));
-    }
+    CHECK(curl_code != CURLE_OK, return 999, "curl failed with code: %d - %s", curl_code, curl_easy_strerror(curl_code))
     long http_code;
     curl_easy_getinfo(client->handle, CURLINFO_RESPONSE_CODE, &http_code);
     return (int)http_code;
@@ -320,34 +334,30 @@ JsonObject *perform_dynamodb(Arena *arena, const HttpClient *client, const char 
 
     const int http_code = perform_http(client, headers);
     const CurlResponse response = *client->response_data;
-    if (http_code > 200) {
-        ERROR_RET(NULL, "DynamoDB %s returned code %d: %.*s", operation, http_code, (int)response.length,
-                  response.data);
-    }
+    CHECK(http_code > 200, return NULL, "%s returned code %d: %.*s", operation, http_code, (int)response.length,
+          response.data)
 
     JsonValue *root;
     String json_err_msg;
     const enum JsonError json_err =
         json_parse(arena, &root, &json_err_msg, (StringView){response.length, response.data});
 
-    if (json_err != JSON_OK) {
-        ERROR_RET(NULL, "Failed to parse DynamoDB %s response: " SV_FMT, operation, SV_ARG(json_err_msg));
-    }
+    CHECK(json_err != JSON_OK, return NULL, "Failed to parse DynamoDB %s response: " SV_FMT, operation,
+          SV_ARG(json_err_msg));
 
-    if (root->type != JSON_OBJECT) ERROR_RET(NULL, "DynamoDB %s response was not a JSON object ", operation);
+    CHECK(root->type != JSON_OBJECT, return NULL, "DynamoDB %s response was not a JSON object ", operation);
 
     return &root->object;
 }
 
 static int ddb_item_json_to_attributes(Arena *arena, JsonObject *obj, DDBAttributes *attributes) {
-    if (!obj) ERROR_RET(1, "JsonObject is null");
+    CHECK(!obj, return 1, "JsonObject is null");
     *attributes = (DDBItem){0};
 
     for (int i = 0; i < obj->count; ++i) {
         const JsonMember att = obj->items[i];
-        if (att.value.type != JSON_OBJECT || att.value.object.count != 1) {
-            ERROR_RET(1, "Unexpected DDB AttributeValue JSON format");
-        }
+        CHECK(att.value.type != JSON_OBJECT || att.value.object.count != 1, return 1,
+              "Unexpected DDB AttributeValue JSON format");
 
         const JsonMember att_val = att.value.object.items[0];
         if (nts_equals(att_val.name, nts_on_cstr("S")) && att_val.value.type == JSON_STRING) {
@@ -359,7 +369,8 @@ static int ddb_item_json_to_attributes(Arena *arena, JsonObject *obj, DDBAttribu
         } else if (nts_equals(att_val.name, nts_on_cstr("NULL")) && att_val.value.type == JSON_BOOLEAN) {
             MAP_PUT_NTS(arena, attributes, att.name, ddb_null());
         } else {
-            ERROR_RET(1, "Cannot handle DDB attribute type " SV_FMT, SV_ARG(att_val.name));
+            LOG_ERROR("Cannot handle DDB attribute type " SV_FMT, SV_ARG(att_val.name));
+            return 1;
         }
     }
     return 0;
@@ -374,9 +385,15 @@ static JsonValue ddb_attributes_to_json_value(Arena *arena, DDBAttributes attrib
             case DDB_STRING:
                 MAP_PUT(arena, &att_obj, "S", json_string(att.value.string));
                 break;
-            case DDB_NUMBER:
-                MAP_PUT(arena, &att_obj, "N", json_string(nts_create_formatted(arena, "%f", att.value.number)));
+            case DDB_NUMBER: {
+                // Write integers as integers. Works up to 2^53 for double exactly.
+                const double n = att.value.number;
+                const bool is_integer = n > -9007199254740992.0 && n < 9007199254740992.0 && n == (double)(i64)n;
+                const String n_string =
+                    is_integer ? nts_create_formatted(arena, "%ld", (i64)n) : nts_create_formatted(arena, "%.17g", n);
+                MAP_PUT(arena, &att_obj, "N", json_string(n_string));
                 break;
+            }
             case DDB_BOOLEAN:
                 MAP_PUT(arena, &att_obj, "BOOL", json_bool(att.value.boolean));
                 break;
@@ -435,7 +452,6 @@ int ddb_perform_get_item(Arena *arena, const HttpClient *client, const DDBGetIte
     StringBuilder sb = sb_create_and_borrow_arena(arena);
     json_generate_pretty(&sb, &request_json_value, 4);
     const String request_json = sb_complete_as_nts_and_release_arena(&sb);
-    LOG_INFO(SV_FMT, SV_ARG(request_json));
 
     const JsonObject *response = perform_dynamodb(arena, client, DYNAMODB_GET_ITEM, request_json.chars);
     if (!response) return 1;
@@ -489,35 +505,32 @@ int ddb_perform_query(Arena *arena, const HttpClient *client, DDBQueryRequest re
     if (!result) return 1;
 
     const JsonValue *count = jsonobj_get(result, sv_on_cstr("Count"));
-    if (!count || count->type != JSON_NUMBER) ERROR_RET(1, "Missing or invalid Count");
+    CHECK(!count || count->type != JSON_NUMBER, return 1, "Missing or invalid Count");
 
     response->count = (size_t)count->number;
 
     const JsonValue *scanned_count = jsonobj_get(result, sv_on_cstr("ScannedCount"));
-    if (!scanned_count || scanned_count->type != JSON_NUMBER) ERROR_RET(1, "Missing or invalid ScannedCount");
+    CHECK(!scanned_count || scanned_count->type != JSON_NUMBER, return 1, "Missing or invalid ScannedCount");
     response->scanned_count = (size_t)scanned_count->number;
 
     const JsonValue *items = jsonobj_get(result, sv_on_cstr("Items"));
-    if (!items || items->type != JSON_ARRAY) ERROR_RET(1, "Missing or invalid Items");
-    response->count = items->array.count;
+    CHECK(!items || items->type != JSON_ARRAY, return 1, "Missing or invalid Items");
 
     if (response->count > 0) {
         for (int i = 0; i < items->array.count; ++i) {
             JsonValue v = items->array.items[i];
             DDBItem item;
-            if (v.type != JSON_OBJECT || ddb_item_json_to_attributes(arena, &v.object, &item) != 0) {
-                ERROR_RET(1, "Invalid item");
-            }
+            CHECK(v.type != JSON_OBJECT || ddb_item_json_to_attributes(arena, &v.object, &item) != 0, return 1,
+                  "Invalid item");
             DA_APPEND(arena, &response->items, item);
         }
     }
 
     JsonValue *last_key = jsonobj_get(result, sv_on_cstr("LastEvaluatedKey"));
     if (last_key) {
-        if (last_key->type != JSON_OBJECT ||
-            ddb_item_json_to_attributes(arena, &last_key->object, &response->last_evaluated_key) != 0) {
-            ERROR_RET(1, "Invalid LastEvaluatedKey");
-        }
+        CHECK(last_key->type != JSON_OBJECT ||
+                  ddb_item_json_to_attributes(arena, &last_key->object, &response->last_evaluated_key) != 0,
+              return 1, "Invalid LastEvaluatedKey");
     }
     return 0;
 }
@@ -542,21 +555,35 @@ int ddb_perform_query(Arena *arena, const HttpClient *client, DDBQueryRequest re
 #endif  // LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE
 
 static void send_lambda_response(Arena *arena, const HttpClient client, const char *lambda_runtime_endpoint,
-                                 const String request_id, const String invocation_id, const String response_data) {
+                                 const String request_id, const String invocation_id, LambdaResponse result) {
     curl_set_default_options(&client);
-    curl_easy_setopt(client.handle, CURLOPT_POSTFIELDS, response_data.chars);
 
     const String response_url =
-        nts_create_formatted(arena, "http://%s/2018-06-01/runtime/invocation/" SV_FMT "/response",
-                             lambda_runtime_endpoint, SV_ARG(request_id));
+        nts_create_formatted(arena, "http://%s/2018-06-01/runtime/invocation/" SV_FMT "/%s", lambda_runtime_endpoint,
+                             SV_ARG(request_id), result.ok ? "response" : "error");
     curl_easy_setopt(client.handle, CURLOPT_URL, response_url.chars);
 
     const String invocation_id_header =
         nts_create_formatted(arena, "%s: " SV_FMT, INVOCATION_ID_HEADER_NAME, SV_ARG(invocation_id));
-    curl_easy_setopt(client.handle, CURLOPT_HTTPHEADER, curl_slist_append(NULL, invocation_id_header.chars));
 
-    LOG_INFO("POST to " SV_FMT ". Response data: " SV_FMT, SV_ARG(response_url), SV_ARG(response_data));
-    const int response_api_code = perform_http(&client, NULL);
+    JsonValue response_json;
+    if (result.ok) {
+        response_json = result.value;
+    } else {
+        JsonObject error_object = {0};
+        MAP_PUT(arena, &error_object, "errorType", json_string(result.error_type));
+        MAP_PUT(arena, &error_object, "errorMessage", json_string(result.error_message));
+        response_json = json_object(error_object);
+    }
+
+    StringBuilder sb_response = sb_create_and_borrow_arena(arena);
+    json_generate(&sb_response, &response_json);
+    String response_data = sb_complete_as_nts_and_release_arena(&sb_response);
+
+    LOG_INFO("Response data: " SV_FMT, SV_ARG(response_data));
+    curl_easy_setopt(client.handle, CURLOPT_POSTFIELDS, response_data.chars);
+
+    const int response_api_code = perform_http(&client, curl_slist_append(NULL, invocation_id_header.chars));
 
     if (response_api_code >= 400) {
         FATAL_ERROR("Failed to post response with code %d: %.*s", response_api_code, (int)client.response_data->length,
@@ -569,7 +596,7 @@ int main(int argc, char *argv[]) {
     const Creds env = load_creds();
 
     Arena global_arena = arena_create(LAMBDA_GLOBAL_ARENA_CAPACITY, 8);
-    Arena handler_arena = arena_create(LAMBDA_INVOCATION_ARENA_CAPACITY, 8);
+    Arena invocation_arena = arena_create(LAMBDA_INVOCATION_ARENA_CAPACITY, 8);
     HttpClient client = init_http_client(&global_arena, &env, LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE);
 
     const char *lambda_runtime_endpoint = get_env_or_fatal("AWS_LAMBDA_RUNTIME_API");
@@ -577,37 +604,36 @@ int main(int argc, char *argv[]) {
         nts_create_formatted(&global_arena, "http://%s/2018-06-01/runtime/invocation/next", lambda_runtime_endpoint);
 
     while (1) {
-        arena_clear(&handler_arena);
+        arena_clear(&invocation_arena);
 
         curl_set_default_options(&client);
 
         curl_easy_setopt(client.handle, CURLOPT_URL, next_api_url.chars);
 
-        LOG_INFO("GET from " SV_FMT, SV_ARG(next_api_url));
         const int next_api_code = perform_http(&client, NULL);
 
         if (next_api_code >= 400) FATAL_ERROR("Failed to get next invocation with code %d", next_api_code);
 
         const String request_id =
-            cstr_copy_to_arena(&handler_arena, get_response_header(&client, REQUEST_ID_HEADER_NAME));
+            cstr_copy_to_arena(&invocation_arena, get_response_header(&client, REQUEST_ID_HEADER_NAME));
 
         const String invocation_id =
-            cstr_copy_to_arena(&handler_arena, get_response_header(&client, INVOCATION_ID_HEADER_NAME));
+            cstr_copy_to_arena(&invocation_arena, get_response_header(&client, INVOCATION_ID_HEADER_NAME));
 
         const StringView event_data_sv = (StringView){client.response_data->length, client.response_data->data};
         LOG_INFO("Received event: " SV_FMT, SV_ARG(event_data_sv));
 
         JsonValue *event_data;
         String error_message;
-        const enum JsonError json_error = json_parse(&handler_arena, &event_data, &error_message, event_data_sv);
+        const enum JsonError json_error = json_parse(&invocation_arena, &event_data, &error_message, event_data_sv);
 
         if (json_error != JSON_OK) {
             // Lambda should only send JSON here
             FATAL_ERROR("Failed to parse Lambda event data: " SV_FMT, SV_ARG(error_message));
         }
 
-        const String response = handler(&global_arena, &handler_arena, &client, event_data);
-        send_lambda_response(&handler_arena, client, lambda_runtime_endpoint, request_id, invocation_id, response);
+        const LambdaResponse result = handler(&global_arena, &invocation_arena, &client, event_data);
+        send_lambda_response(&invocation_arena, client, lambda_runtime_endpoint, request_id, invocation_id, result);
     }
 }
 #endif  // LAMBDA_RUNTIME_MAIN

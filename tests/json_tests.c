@@ -124,7 +124,7 @@ static void test_json_build_generate() {
         }
 
         MAP_PUT(&arena, root_obj, "Must escape control characters",
-                     json_string(sb_complete_as_nts_and_release_arena(&sb)));
+                json_string(sb_complete_as_nts_and_release_arena(&sb)));
     }
 
     LOG_INFO("Arena used %zu bytes", arena.used);
@@ -526,7 +526,9 @@ static void test_json_parse_errors() {
              "b" : 2,
          }),
          JSONE_PARSE_TOKEN_UNEXPECTED},
-        {JSON_STR({"a" 1}), JSONE_PARSE_NAME_SEPARATOR_MISSING}};
+        {JSON_STR({"a" 1}), JSONE_PARSE_NAME_SEPARATOR_MISSING},
+        {"{\"valid\": \"json\"}{", JSONE_PARSE_TOKEN_UNEXPECTED},
+    };
 
     for (int i = 0; i < sizeof(cases) / sizeof(struct TestCase); ++i) {
         error_message.length = 0;
@@ -563,7 +565,7 @@ static void test_json_parse_twitter(const int test_runs) {
     const MemMapFile file = open_mem_map_file("../test_files/twitter.json");
     assert(file.data);
 
-    Arena arena = arena_create(3*1024 * 1024, 8);
+    Arena arena = arena_create(3 * 1024 * 1024, 8);
 
     JsonValue *json_value;
     String error_message = {0};
@@ -577,9 +579,7 @@ static void test_json_parse_twitter(const int test_runs) {
             LOG_ERROR(SV_FMT, SV_ARG(error_message));
             assert(0);
         }
-        if (test_runs == 1) {
-            LOG_INFO("Arena used %zu bytes", arena.used);
-        }
+        if (test_runs == 1) { LOG_INFO("Arena used %zu bytes", arena.used); }
         arena_clear(&arena);
         arena_clear(&arena);
     }

@@ -238,7 +238,7 @@ static enum JsonError json_lex_number(Token *token, StringView *sv) {
         switch (state) {
             case START:
                 if (len == i) return JSONE_PARSE_CHARACTER_UNEXPECTED;
-                if (isdigit(s[i])) {
+                if (isdigit((u8)s[i])) {
                     if (s[i] != '0') {
                         state = LEADING_DIGIT;
                     } else {
@@ -252,7 +252,7 @@ static enum JsonError json_lex_number(Token *token, StringView *sv) {
                 break;
             case AFTER_MINUS:
                 if (len == i) return JSONE_PARSE_CHARACTER_UNEXPECTED;
-                if (isdigit(s[i])) {
+                if (isdigit((u8)s[i])) {
                     if (s[i] != '0') {
                         state = LEADING_DIGIT;
                     } else {
@@ -277,7 +277,7 @@ static enum JsonError json_lex_number(Token *token, StringView *sv) {
             case INT_DIGITS:
                 if (len == i) {  // NOLINT(bugprone-branch-clone)
                     state = END;
-                } else if (isdigit(s[i])) {
+                } else if (isdigit((u8)s[i])) {
                     state = INT_DIGITS;
                 } else if (s[i] == '.') {
                     state = FRACTION_DIGITS;
@@ -292,7 +292,7 @@ static enum JsonError json_lex_number(Token *token, StringView *sv) {
                 // accepts "1." though.
                 if (len == i) {  // NOLINT(bugprone-branch-clone)
                     state = END;
-                } else if (isdigit(s[i])) {
+                } else if (isdigit((u8)s[i])) {
                     state = FRACTION_DIGITS;
                 } else if (s[i] == 'e' || s[i] == 'E') {
                     state = EXPONENT;
@@ -302,7 +302,7 @@ static enum JsonError json_lex_number(Token *token, StringView *sv) {
                 break;
             case EXPONENT:
                 if (len == i) return JSONE_PARSE_CHARACTER_UNEXPECTED;
-                if (isdigit(s[i])) {
+                if (isdigit((u8)s[i])) {
                     state = EXPONENT_DIGITS;
                 } else if (s[i] == '+' || s[i] == '-') {
                     state = EXPONENT_SIGN;
@@ -312,14 +312,14 @@ static enum JsonError json_lex_number(Token *token, StringView *sv) {
                 break;
             case EXPONENT_SIGN:
                 if (len == i) return JSONE_PARSE_CHARACTER_UNEXPECTED;
-                if (isdigit(s[i])) {
+                if (isdigit((u8)s[i])) {
                     state = EXPONENT_DIGITS;
                 } else {
                     return JSONE_PARSE_CHARACTER_UNEXPECTED;
                 }
                 break;
             case EXPONENT_DIGITS:
-                if (len == i || !isdigit(s[i])) {
+                if (len == i || !isdigit((u8)s[i])) {
                     state = END;
                 } else {
                     state = EXPONENT_DIGITS;
@@ -354,7 +354,7 @@ static const char GENERATE_BACKSLASH_ESCAPE_MAP[256] = {
 
 // region UTF8 decode state machine table
 // clang-format off
-static const uint8_t UTF8D[] = {
+static const u8 UTF8D[] = {
     0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 00..1f
     0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 20..3f
     0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, // 40..5f
@@ -404,7 +404,7 @@ static enum JsonError convert_four_hex_digits(uint16_t *dest, const StringView s
 }
 
 static enum JsonError json_lex_string(Arena *string_arena, Token *token, StringView *sv) {
-    if (sv->length < 0 || *sv->chars != '"') return JSONE_PARSE_CHARACTER_UNEXPECTED;
+    if (sv->length == 0 || *sv->chars != '"') return JSONE_PARSE_CHARACTER_UNEXPECTED;
     sv_chop_left(sv, 1);
 
     enum JsonError err;
@@ -475,20 +475,20 @@ static enum JsonError json_lex_string(Arena *string_arena, Token *token, StringV
                 sv_chop_left(sv, consumed_characters);
             } else {
                 // Valid escapes are "\bfnrt/
-                const unsigned char c = PARSE_BACKSLASH_ESCAPE_MAP[sv->chars[1]];
+                const unsigned char c = PARSE_BACKSLASH_ESCAPE_MAP[(u8)sv->chars[1]];
                 if (c == 0) JSON_DEFER(JSONE_PARSE_BACKLASH_ESCAPE_INVALID);
 
                 sb_append_char(&sb, c);
                 sv_chop_left(sv, 2);
             }
-        } else if ((uint8_t)*sv->chars < 128) {
+        } else if ((u8)*sv->chars < 128) {
             // Control characters must be escaped and cannot be directly in strings
             if (*sv->chars < 32) JSON_DEFER(JSONE_PARSE_CONTROL_CHARACTER_UNESCAPED);
 
             sb_append_char(&sb, *sv->chars);
             sv_chop_left(sv, 1);
         } else {
-            const uint8_t *s = (uint8_t *)sv->chars;
+            const u8 *s = (u8 *)sv->chars;
             int length = 0;
             uint32_t state = 0;
             while (length++ < sv->length) {
@@ -511,7 +511,7 @@ defer:
 
 static enum JsonError json_lex_token(Arena *string_arena, Token *token, StringView *sv) {
     while (sv->length > 0) {
-        const uint8_t c = *sv->chars;
+        const u8 c = *sv->chars;
         switch (c) {
             case '[':
                 *token = (Token){JSON_KIND_BEGIN_ARRAY};
@@ -698,6 +698,13 @@ enum JsonError json_parse(Arena *arena, JsonValue **result, String *error_messag
         if (err != JSON_OK) return json_parser_handle_error(parser, error_message, err);
     }
 
+    Token trailing_token;
+    const enum JsonError err = json_lex_token(parser.arena, &trailing_token, parser.json_sv);
+    if (err != JSON_OK) return json_parser_handle_error(parser, error_message, err);
+    if (trailing_token.kind != JSON_KIND_EOF) {
+        return json_parser_handle_error(parser, error_message, JSONE_PARSE_TOKEN_UNEXPECTED);
+    }
+
     *result = v;
     return JSON_OK;
 }
@@ -807,8 +814,8 @@ void json_generate_indentation(StringBuilder *sb, const int indent_width, const 
 static enum JsonError json_generate_string(StringBuilder *sb, StringView sv) {
     sb_append_char(sb, '"');
     while (sv.length > 0) {
-        if ((uint8_t)*sv.chars < 128) {
-            const uint8_t escaped = GENERATE_BACKSLASH_ESCAPE_MAP[*sv.chars];
+        if ((u8)*sv.chars < 128) {
+            const u8 escaped = GENERATE_BACKSLASH_ESCAPE_MAP[*sv.chars];
             if (escaped) {
                 sb_append_char(sb, '\\');
                 sb_append_char(sb, escaped);
@@ -819,7 +826,7 @@ static enum JsonError json_generate_string(StringBuilder *sb, StringView sv) {
             }
             sv_chop_left(&sv, 1);
         } else {
-            const uint8_t *s = (uint8_t *)sv.chars;
+            const u8 *s = (u8 *)sv.chars;
             int length = 0;
             uint32_t state = 0;
             while (length++ < sv.length) {

@@ -6,7 +6,6 @@
 #define LAMBDA_RUNTIME_MAIN
 #include "lambda_runtime.h"
 
-static const char *ACCESS_DENIED_RESPONSE = JSON_STR({"statusCode" : 403, "body" : "Access denied"});
 static const char *USER_MISSING_RESPONSE = JSON_STR({"statusCode" : 400, "body" : "user must be specified"});
 static const char *INTERNAL_ERROR_RESPONSE = JSON_STR({"statusCode" : 500, "body" : "Internal server error"});
 
@@ -63,7 +62,11 @@ typedef struct {
     size_t capacity;
 } Devices;
 
-int get_devices_by_user(Arena *arena, const HttpClient *client, Devices *devices, const char *user_id) {
+static bool cold_start = true;
+static Arena *arena;
+static const HttpClient *client;
+
+int get_devices_by_user(Devices *devices, const char *user_id) {
     DDBAttributes expression_attribute_values = {0};
     MAP_PUT(arena, &expression_attribute_values, ":pk", ddb_cstr(user_id));
     DDBQueryRequest request = {
@@ -73,23 +76,21 @@ int get_devices_by_user(Arena *arena, const HttpClient *client, Devices *devices
         .index_name = OPTIONAL(nts_on_cstr("by_user")),
     };
     DDBQueryResponse response;
-    if (ddb_perform_query(arena, client, request, &response) != 0) ERROR_RET(1, "DDB Query failed");
+    CHECK(ddb_perform_query(arena, client, request, &response) != 0, return 1, "DDB Query failed");
 
     for (int i = 0; i < response.items.count; ++i) {
         DDBItem item = response.items.items[i];
 
         String *pk = ddb_get_string(item, "PK");
-        if (!pk) ERROR_RET(1, "Device item missing PK");
+        CHECK(!pk, return 1, "Device item missing PK");
+
         String device_id = *pk;
         nts_chop_left(&device_id, 7);
 
-        if (device_id.length < 1) {
-            LOG_ERROR("invalid device_id, PK: " SV_FMT, SV_ARG((*pk)));
-            return 1;
-        }
+        CHECK(device_id.length < 1, return 1, "invalid device_id, PK: " SV_FMT, SV_ARG((*pk)));
 
         const String *location = ddb_get_string(item, "location");
-        if (!location) { ERROR_RET(1, "Missing location for device: " SV_FMT, SV_ARG(device_id)); }
+        CHECK(!location, return 1, "Missing location for device: " SV_FMT, SV_ARG(device_id));
 
         const Device device = {device_id, *location};
         DA_APPEND(arena, devices, device);
@@ -111,7 +112,7 @@ typedef struct {
     size_t capacity;
 } Measurements;
 
-int get_latest_measurement(Arena *arena, const HttpClient *client, Measurement *measurement, const String device_id) {
+int get_latest_measurement(Measurement *measurement, const String device_id) {
     DDBAttributes expression_attribute_values = {0};
     MAP_PUT(arena, &expression_attribute_values, ":d", ddb_string(device_id));
     DDBQueryRequest request = {
@@ -122,7 +123,7 @@ int get_latest_measurement(Arena *arena, const HttpClient *client, Measurement *
         .scan_index_forward = OPTIONAL(false),
     };
     DDBQueryResponse response;
-    if (ddb_perform_query(arena, client, request, &response) != 0) ERROR_RET(1, "DDB Query failed");
+    CHECK(ddb_perform_query(arena, client, request, &response) != 0, return 1, "DDB Query failed");
 
     if (response.items.count != 1) {
         LOG_WARN("Found no data for device_id: " SV_FMT, SV_ARG(device_id));
@@ -146,7 +147,7 @@ int get_latest_measurement(Arena *arena, const HttpClient *client, Measurement *
     return 0;
 }
 
-int render_html(Arena *arena, const Measurements measurements, String *html) {
+int render_html(const Measurements measurements, String *html) {
     StringBuilder sb = sb_create_and_borrow_arena(arena);
     sb_append_cstr(&sb, "<h1 align=\"center\">Reading the air...</h1>\n");
     sb_append_cstr(&sb, "<table align=\"center\">\n");
@@ -178,10 +179,7 @@ int render_html(Arena *arena, const Measurements measurements, String *html) {
                 time_t seconds = (time_t)(m.timestamp_ms / 1000);
 
                 const struct tm *tm = localtime(&seconds);
-                if (!tm) {
-                    LOG_ERROR("localtime() failed");
-                    return 1;
-                }
+                CHECK(!tm, return 1, "localtime() failed")
 
                 sb_append_strftime(&sb, "%Y-%m-%d, %H:%M:%S", tm);
                 sb_append_cstr(&sb,
@@ -198,58 +196,60 @@ int render_html(Arena *arena, const Measurements measurements, String *html) {
     return 0;
 }
 
-bool cold_start = true;
+// API Lambda invocations should not fail on error, instead return an appropriate HTTP code.
+static LambdaResponse create_response(const int code, const String body) {
+    JsonObject object = {0};
+    MAP_PUT(arena, &object, "statusCode", json_number(code));
+    MAP_PUT(arena, &object, "body", json_string(body));
+    return lambda_ok(json_object(object));
+}
 
-String handler(Arena *global_arena, Arena *arena, const HttpClient *client, const JsonValue *event) {
+static LambdaResponse internal_error_response() { return create_response(500, nts_on_cstr("Internal server error")); }
+
+LambdaResponse handler(Arena *global_arena, Arena *invocation_arena, const HttpClient *http_client,
+                       const JsonValue *event) {
     if (cold_start) {
         setenv("TZ", "Europe/London", 1);
         tzset();
         cold_start = false;
     }
+    arena = invocation_arena;
+    client = http_client;
 
     const JsonObject *query_string_params = jsonobj_get_object_s(&event->object, "queryStringParameters");
     const String *api_key = jsonobj_get_string_s(query_string_params, "api_key");
 
     if (!api_key || !nts_equals(*api_key, nts_on_cstr(get_env_or_fatal("API_KEY")))) {
-        return cstr_copy_to_arena(arena, ACCESS_DENIED_RESPONSE);
+        return create_response(403, nts_on_cstr("Access denied"));
     }
 
     const String *user_id = jsonobj_get_string_s(query_string_params, "user");
-    if (!user_id || user_id->length < 1) return cstr_copy_to_arena(arena, USER_MISSING_RESPONSE);
+    if (!user_id || user_id->length < 1) return create_response(400, nts_on_cstr("'user' must be specified"));
 
     Devices devices = {0};
-    if (get_devices_by_user(arena, client, &devices, user_id->chars) != 0) {
-        return cstr_copy_to_arena(arena, INTERNAL_ERROR_RESPONSE);
-    }
+    if (get_devices_by_user(&devices, user_id->chars) != 0) return internal_error_response();
 
     Measurements measurements = {0};
     for (int i = 0; i < devices.count; ++i) {
         Measurement measurement;
         const Device device = devices.items[i];
-        const int err = get_latest_measurement(arena, client, &measurement, device.device_id);
+        const int err = get_latest_measurement(&measurement, device.device_id);
         if (err == 0) {
             measurement.location = device.location;
             DA_APPEND(arena, &measurements, measurement);
         } else if (err != -1) {
-            return cstr_copy_to_arena(arena, INTERNAL_ERROR_RESPONSE);
+            return internal_error_response();
         }
     }
 
     String html;
-    if (render_html(arena, measurements, &html)) return cstr_copy_to_arena(arena, INTERNAL_ERROR_RESPONSE);
+    if (render_html(measurements, &html)) return internal_error_response();
 
-    JsonObject response_object = {0};
-    MAP_PUT(arena, &response_object, "statusCode", json_number(200));
-    MAP_PUT(arena, &response_object, "body", json_string(html));
+    LambdaResponse response = create_response(200, html);
 
     JsonObject headers_object = {0};
     jsonobj_add_string(arena, &headers_object, "Content-Type", "text/html;charset=utf-8");
-    MAP_PUT(arena, &response_object, "headers", json_object(headers_object));
+    MAP_PUT(arena, &response.value.object, "headers", json_object(headers_object));
 
-    JsonValue response_json = json_object(response_object);
-
-    StringBuilder sb_response = sb_create_and_borrow_arena(arena);
-    json_generate_pretty(&sb_response, &response_json, 4);
-    const String response = sb_complete_as_nts_and_release_arena(&sb_response);
     return response;
 }

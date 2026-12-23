@@ -21,7 +21,14 @@ typedef int32_t i32;
 typedef int64_t i64;
 
 #ifndef ARENA_ASSERT
+
+#ifdef NDEBUG
+#define ARENA_ASSERT(x) \
+    if (!(x)) { fprintf(stderr, "[ERROR] %s:%d: Arena assert failed: " #x "\n", __FILE_NAME__, __LINE__); }
+#else
 #define ARENA_ASSERT(x) assert(x)
+#endif
+
 #endif
 
 typedef struct Arena {
@@ -78,7 +85,7 @@ typedef struct StringBuilder {
 } StringBuilder;
 
 #define SV_FMT "%.*s"
-#define SV_ARG(sv) (int)sv.length, sv.chars
+#define SV_ARG(sv) (int)(sv).length, (sv).chars
 
 StringView sv_on_cstr(const char *cstr);
 String nts_on_cstr(const char *cstr);
@@ -103,7 +110,7 @@ StringBuilder *sb_append_formatted(StringBuilder *sb, const char *format, ...) _
 StringBuilder *sb_append_strftime(StringBuilder *sb, const char *format, const struct tm *tm);
 StringView sv_on_nts(String string);
 
-#define MAP_PUT_NTS(arena, map, key, val)          \
+#define MAP_PUT_NTS(arena, map, key, val)      \
     do {                                       \
         __auto_type _map = (map);              \
         __auto_type _arena = (arena);          \
@@ -115,7 +122,7 @@ StringView sv_on_nts(String string);
         DA_APPEND(_arena, _map, _member);      \
     } while (0)
 
-#define MAP_PUT(arena, map, key, val)     \
+#define MAP_PUT(arena, map, key, val)          \
     do {                                       \
         __auto_type _map = (map);              \
         __auto_type _arena = (arena);          \
@@ -185,6 +192,7 @@ void *arena_realloc(Arena *arena, void *old_ptr, const size_t old_size, const si
 
     // Arena has not grown so we can expand the existing allocation
     if (arena->data + arena->used == old_ptr + old_size) {
+        ARENA_ASSERT(new_size - old_size <= arena->capacity - arena->used);
         arena->used += new_size - old_size;
         return old_ptr;
     }
