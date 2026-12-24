@@ -163,7 +163,6 @@ typedef struct {
     size_t scanned_count;
 } DDBQueryResponse;
 
-JsonObject *perform_dynamodb(Arena *arena, const HttpClient *client, const char *operation, char *input);
 int ddb_perform_get_item(Arena *arena, const HttpClient *client, DDBGetItemRequest request, DDBItem *item);
 int ddb_perform_query(Arena *arena, const HttpClient *client, DDBQueryRequest request, DDBQueryResponse *response);
 
@@ -325,7 +324,13 @@ bool *ddb_get_boolean(const DDBItem item, const char *cstr) {
     return &val->boolean;
 }
 
-JsonObject *perform_dynamodb(Arena *arena, const HttpClient *client, const char *operation, char *input) {
+JsonObject *perform_dynamodb(Arena *arena, const HttpClient *client, const char *operation, JsonObject request) {
+    const JsonValue request_value = json_object(request);
+    String request_json;
+    const enum JsonError gen_err = json_generate(arena, &request_json, &request_value);
+    CHECK(gen_err != JSON_OK, return NULL, "Failed to generate %s request JSON: %s", operation,
+          json_error_get_message(gen_err));
+
     struct curl_slist *headers = NULL;
     headers = curl_slist_append(headers, CONTENT_TYPE_JSON_HEADER);
     headers = curl_slist_append(headers, operation);
@@ -333,7 +338,7 @@ JsonObject *perform_dynamodb(Arena *arena, const HttpClient *client, const char 
     headers = curl_set_aws_options(client, headers);
 
     curl_easy_setopt(client->handle, CURLOPT_URL, DYNAMODB_ENDPOINT);
-    curl_easy_setopt(client->handle, CURLOPT_POSTFIELDS, input);
+    curl_easy_setopt(client->handle, CURLOPT_POSTFIELDS, request_json.chars);
 
     const int http_code = perform_http(client, headers);
     const CurlResponse response = *client->response_data;
@@ -449,12 +454,7 @@ int ddb_perform_get_item(Arena *arena, const HttpClient *client, const DDBGetIte
         MAP_PUT(arena, &request_obj, "ReturnConsumedCapacity", json_string(request.return_consumed_capacity.value));
     }
 
-    JsonValue request_json_value = json_object(request_obj);
-
-    String request_json;
-    json_generate(arena, &request_json, &request_json_value);
-
-    const JsonObject *response = perform_dynamodb(arena, client, DYNAMODB_GET_ITEM, request_json.chars);
+    const JsonObject *response = perform_dynamodb(arena, client, DYNAMODB_GET_ITEM, request_obj);
     if (!response) return 1;
     return ddb_item_json_to_attributes(arena, jsonobj_get_object(response, sv_on_cstr("Item")), item);
 }
@@ -495,12 +495,7 @@ int ddb_perform_query(Arena *arena, const HttpClient *client, DDBQueryRequest re
     }
     if (request.select.present) { MAP_PUT(arena, &req_obj, "Select", json_string(request.select.value)); }
 
-    JsonValue request_json_value = json_object(req_obj);
-
-    String request_json;
-    json_generate(arena, &request_json, &request_json_value);
-
-    const JsonObject *result = perform_dynamodb(arena, client, DYNAMODB_QUERY, request_json.chars);
+    const JsonObject *result = perform_dynamodb(arena, client, DYNAMODB_QUERY, req_obj);
     if (!result) return 1;
 
     const JsonValue *count = jsonobj_get(result, sv_on_cstr("Count"));
