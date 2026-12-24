@@ -34,7 +34,7 @@
     } while (0)
 
 typedef struct {
-    char *data;
+    char *chars;
     size_t length;
     size_t capacity;
 } CurlResponse;
@@ -213,12 +213,12 @@ static size_t curl_write_fixed_buffer_callback(const char *ptr, const size_t siz
     if (new_length > resp->capacity) {
         LOG_ERROR("Response size %zu exceeded buffer capacity of %zu", new_length, resp->capacity);
         // Fill the buffer with what we can to aid with debugging
-        memcpy(resp->data + resp->length, ptr, resp->capacity - resp->length);
+        memcpy(resp->chars + resp->length, ptr, resp->capacity - resp->length);
         resp->length = resp->capacity;
         return CURL_WRITEFUNC_ERROR;
     }
 
-    memcpy(resp->data + resp->length, ptr, bytes);
+    memcpy(resp->chars + resp->length, ptr, bytes);
     resp->length += bytes;
     return bytes;
 }
@@ -337,13 +337,12 @@ JsonObject *perform_dynamodb(Arena *arena, const HttpClient *client, const char 
 
     const int http_code = perform_http(client, headers);
     const CurlResponse response = *client->response_data;
-    CHECK(http_code > 200, return NULL, "%s returned code %d: %.*s", operation, http_code, (int)response.length,
-          response.data);
+    CHECK(http_code > 200, return NULL, "%s returned code %d: " SV_FMT, operation, http_code, SV_ARG(response));
 
     JsonValue *root;
     String json_err_msg;
     const enum JsonError json_err =
-        json_parse(arena, &root, &json_err_msg, (StringView){response.length, response.data});
+        json_parse(arena, &root, &json_err_msg, (StringView){response.length, response.chars});
 
     CHECK(json_err != JSON_OK, return NULL, "Failed to parse DynamoDB %s response: " SV_FMT, operation,
           SV_ARG(json_err_msg));
@@ -592,7 +591,7 @@ static void send_lambda_response(Arena *arena, const HttpClient client, const ch
 
     if (response_api_code >= 400) {
         FATAL_ERROR("Failed to post response with code %d: %.*s", response_api_code, (int)client.response_data->length,
-                    client.response_data->data);
+                    client.response_data->chars);
     }
 }
 
@@ -625,7 +624,7 @@ int main(int argc, char *argv[]) {
         const String invocation_id =
             cstr_copy_to_arena(&invocation_arena, get_response_header(&client, INVOCATION_ID_HEADER_NAME));
 
-        const StringView event_data_sv = (StringView){client.response_data->length, client.response_data->data};
+        const StringView event_data_sv = (StringView){client.response_data->length, client.response_data->chars};
         LOG_INFO("Received event: " SV_FMT, SV_ARG(event_data_sv));
 
         JsonValue *event_data;
