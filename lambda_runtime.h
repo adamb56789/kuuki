@@ -33,15 +33,15 @@
         }                                                                                        \
     } while (0)
 
-typedef struct {
-    char *chars;
-    size_t length;
-    size_t capacity;
-} CurlResponse;
+// https://stackoverflow.com/questions/807244/c-compiler-asserts-how-to-implement
+#define COMPILE_TIME_ASSERT(predicate, file) _impl_CASSERT_LINE(predicate, __LINE__, file)
+#define _impl_PASTE(a, b) a##b
+#define _impl_CASSERT_LINE(predicate, line, file) \
+    typedef char _impl_PASTE(assertion_failed_##file##_, line)[2 * !!(predicate) - 1];
 
 typedef struct {
     CURL *handle;
-    CurlResponse *response_data;
+    Arena *response_data;
     char *userpwd;               // AWS_ACCESS_KEY_ID:AWS_SECRET_ACCESS_KEY
     char *session_token_header;  // x-amz-security-token: AWS_SESSION_TOKEN
 } HttpClient;
@@ -168,6 +168,18 @@ int ddb_perform_query(Arena *arena, const HttpClient *client, DDBQueryRequest re
 
 // TODO Scan, PutItem, UpdateItem, DeleteItem
 
+// ==================== S3 client ====================
+
+typedef struct {
+    String bucket;
+    String key;
+    u8 *data;
+    size_t data_size;
+    OptionalString storage_class;
+} S3PutObjectRequest;
+
+int s3_put_object(Arena *arena, const HttpClient *client, S3PutObjectRequest request);
+
 #ifdef LAMBDA_RUNTIME_IMPLEMENTATION
 
 static const char *REQUEST_ID_HEADER_NAME = "Lambda-Runtime-Aws-Request-Id";
@@ -204,21 +216,21 @@ static Creds load_creds() {
 }
 
 static size_t curl_write_fixed_buffer_callback(const char *ptr, const size_t size, const size_t nmemb, void *userdata) {
-    CurlResponse *resp = userdata;
+    Arena *resp = userdata;
 
     const size_t bytes = size * nmemb;
 
-    const size_t new_length = resp->length + bytes;
+    const size_t new_length = resp->count + bytes;
     if (new_length > resp->capacity) {
         LOG_ERROR("Response size %zu exceeded buffer capacity of %zu", new_length, resp->capacity);
         // Fill the buffer with what we can to aid with debugging
-        memcpy(resp->chars + resp->length, ptr, resp->capacity - resp->length);
-        resp->length = resp->capacity;
+        memcpy(resp->items + resp->count, ptr, resp->capacity - resp->count);
+        resp->count = resp->capacity;
         return CURL_WRITEFUNC_ERROR;
     }
 
-    memcpy(resp->chars + resp->length, ptr, bytes);
-    resp->length += bytes;
+    memcpy(resp->items + resp->count, ptr, bytes);
+    resp->count += bytes;
     return bytes;
 }
 
@@ -240,7 +252,7 @@ static void curl_set_default_options(const HttpClient *client) {
     curl_easy_setopt(client->handle, CURLOPT_WRITEDATA, client->response_data);
     curl_easy_setopt(client->handle, CURLOPT_WRITEFUNCTION, curl_write_fixed_buffer_callback);
 
-    client->response_data->length = 0;  // Reset response buffer
+    client->response_data->count = 0;  // Reset response buffer
 
 #ifdef CURL_DEBUG
     curl_easy_setopt(client->handle, CURLOPT_VERBOSE, 1L);
@@ -252,6 +264,15 @@ static struct curl_slist *curl_set_aws_options(const HttpClient *client, struct 
     curl_set_default_options(client);
 
     curl_easy_setopt(client->handle, CURLOPT_AWS_SIGV4, "aws:amz");
+    curl_easy_setopt(client->handle, CURLOPT_USERPWD, client->userpwd);
+
+    return curl_slist_append(headers, client->session_token_header);
+}
+
+static struct curl_slist *curl_set_s3_options(const HttpClient *client, struct curl_slist *headers) {
+    curl_set_default_options(client);
+
+    curl_easy_setopt(client->handle, CURLOPT_AWS_SIGV4, "aws:amz:eu-west-1:s3");
     curl_easy_setopt(client->handle, CURLOPT_USERPWD, client->userpwd);
 
     return curl_slist_append(headers, client->session_token_header);
@@ -272,13 +293,12 @@ static char *get_response_header(const HttpClient *client, const char *name) {
 static HttpClient init_http_client(Arena *arena, const Creds *env, const size_t response_data_buffer_size) {
     CURL *handle = curl_easy_init();
 
-    CurlResponse *curl_response = arena_alloc(arena, sizeof(*curl_response));
-    void *response_data = arena_alloc(arena, response_data_buffer_size);
-    *curl_response = (CurlResponse){response_data, 0, response_data_buffer_size};
+    Arena *curl_response = arena_alloc(arena, sizeof(Arena));
+    *curl_response = arena_create(response_data_buffer_size, 1);
 
     const String userpwd = nts_create_formatted(arena, "%s:%s", env->access_key_id, env->secret_access_key);
     const String session_token_header = nts_create_formatted(arena, "x-amz-security-token: %s", env->session_token);
-    return (HttpClient){handle, curl_response, userpwd.chars, session_token_header.chars};
+    return (HttpClient){handle, curl_response, userpwd.items, session_token_header.items};
 }
 
 static int perform_http(const HttpClient *client, struct curl_slist *headers) {
@@ -338,16 +358,18 @@ JsonObject *perform_dynamodb(Arena *arena, const HttpClient *client, const char 
     headers = curl_set_aws_options(client, headers);
 
     curl_easy_setopt(client->handle, CURLOPT_URL, DYNAMODB_ENDPOINT);
-    curl_easy_setopt(client->handle, CURLOPT_POSTFIELDS, request_json.chars);
+    curl_easy_setopt(client->handle, CURLOPT_POSTFIELDS, request_json.items);
+    curl_easy_setopt(client->handle, CURLOPT_POSTFIELDSIZE, request_json.count);
 
     const int http_code = perform_http(client, headers);
-    const CurlResponse response = *client->response_data;
-    CHECK(http_code > 200, return NULL, "%s returned code %d: " SV_FMT, operation, http_code, SV_ARG(response));
+    const Arena response = *client->response_data;
+    CHECK(http_code > 200, return NULL, "%s returned code %d: " SV_FMT, operation, http_code,
+          SV_ARG(sv_on_arena(response)));
 
     JsonValue *root;
     String json_err_msg;
     const enum JsonError json_err =
-        json_parse(arena, &root, &json_err_msg, (StringView){response.length, response.chars});
+        json_parse(arena, &root, &json_err_msg, (StringView){response.count, response.items});
 
     CHECK(json_err != JSON_OK, return NULL, "Failed to parse DynamoDB %s response: " SV_FMT, operation,
           SV_ARG(json_err_msg));
@@ -370,7 +392,7 @@ static int ddb_item_json_to_attributes(Arena *arena, JsonObject *obj, DDBAttribu
         if (nts_equals(att_val.name, nts_on_cstr("S")) && att_val.value.type == JSON_STRING) {
             MAP_PUT_NTS(arena, attributes, att.name, ddb_string(att_val.value.string));
         } else if (nts_equals(att_val.name, nts_on_cstr("N")) && att_val.value.type == JSON_STRING) {
-            MAP_PUT_NTS(arena, attributes, att.name, ddb_number(strtof(att_val.value.string.chars, NULL)));
+            MAP_PUT_NTS(arena, attributes, att.name, ddb_number(strtof(att_val.value.string.items, NULL)));
         } else if (nts_equals(att_val.name, nts_on_cstr("BOOL")) && att_val.value.type == JSON_BOOLEAN) {
             MAP_PUT_NTS(arena, attributes, att.name, ddb_boolean(att_val.value.boolean));
         } else if (nts_equals(att_val.name, nts_on_cstr("NULL")) && att_val.value.type == JSON_BOOLEAN) {
@@ -529,23 +551,51 @@ int ddb_perform_query(Arena *arena, const HttpClient *client, DDBQueryRequest re
     return 0;
 }
 
+// ==================== S3 client ====================
+
+int s3_put_object(Arena *arena, const HttpClient *client, const S3PutObjectRequest request) {
+    struct curl_slist *headers = NULL;
+    if (request.storage_class.present) {
+        headers = curl_slist_append(
+            headers,
+            nts_create_formatted(arena, "x-amz-storage-class: " SV_FMT, SV_ARG(request.storage_class.value)).items);
+    }
+    headers = curl_set_s3_options(client, headers);
+
+    const String url = nts_create_formatted(arena, "https://" SV_FMT ".s3.eu-west-1.amazonaws.com/" SV_FMT,
+                                            SV_ARG(request.bucket), SV_ARG(request.key));
+
+    curl_easy_setopt(client->handle, CURLOPT_URL, url.items);
+    curl_easy_setopt(client->handle, CURLOPT_POSTFIELDS, request.data);
+    curl_easy_setopt(client->handle, CURLOPT_POSTFIELDSIZE, request.data_size);
+    curl_easy_setopt(client->handle, CURLOPT_CUSTOMREQUEST, "PUT");
+
+    const int http_code = perform_http(client, headers);
+    const Arena response = *client->response_data;
+    CHECK(http_code > 200, return 1, "PutObject returned code %d: " SV_FMT, http_code, SV_ARG(sv_on_arena(response)));
+    return 0;
+}
+
 #endif  // LAMBDA_RUNTIME_IMPLEMENTATION
+
+// Baseline memory use seems to be about 25 MiB
+#define LAMBDA_BASELINE_MEMORY_USE (26 * 1024 * 1024)
 
 #ifdef LAMBDA_RUNTIME_MAIN
 
 #ifndef LAMBDA_GLOBAL_ARENA_CAPACITY
-// Default 32 MiB
-#define LAMBDA_GLOBAL_ARENA_CAPACITY 32 * 1024 * 1024
+// Default 1 MiB as often not used, can be increased if needed for caching between invocations etc.
+#define LAMBDA_GLOBAL_ARENA_CAPACITY (1 * 1024 * 1024)
 #endif  // LAMBDA_GLOBAL_ARENA_CAPACITY
 
 #ifndef LAMBDA_INVOCATION_ARENA_CAPACITY
-// Default 32 MiB
-#define LAMBDA_INVOCATION_ARENA_CAPACITY 32 * 1024 * 1024
+// Default 64 MiB
+#define LAMBDA_INVOCATION_ARENA_CAPACITY (64 * 1024 * 1024)
 #endif  // LAMBDA_INVOCATION_ARENA_CAPACITY
 
 #ifndef LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE
 // Default 8 MiB
-#define LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE 8 * 1024 * 1024
+#define LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE (8 * 1024 * 1024)
 #endif  // LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE
 
 static void send_lambda_response(Arena *arena, const HttpClient client, const char *lambda_runtime_endpoint,
@@ -574,19 +624,19 @@ static void send_lambda_response(Arena *arena, const HttpClient client, const ch
     const String response_url =
         nts_create_formatted(arena, "http://%s/2018-06-01/runtime/invocation/" SV_FMT "/%s", lambda_runtime_endpoint,
                              SV_ARG(request_id), result.ok ? "response" : "error");
-    curl_easy_setopt(client.handle, CURLOPT_URL, response_url.chars);
+    curl_easy_setopt(client.handle, CURLOPT_URL, response_url.items);
 
     const String invocation_id_header =
         nts_create_formatted(arena, "%s: " SV_FMT, INVOCATION_ID_HEADER_NAME, SV_ARG(invocation_id));
 
     LOG_INFO("Response data: " SV_FMT, SV_ARG(response_data));
-    curl_easy_setopt(client.handle, CURLOPT_POSTFIELDS, response_data.chars);
+    curl_easy_setopt(client.handle, CURLOPT_POSTFIELDS, response_data.items);
 
-    const int response_api_code = perform_http(&client, curl_slist_append(NULL, invocation_id_header.chars));
+    const int response_api_code = perform_http(&client, curl_slist_append(NULL, invocation_id_header.items));
 
     if (response_api_code >= 400) {
-        FATAL_ERROR("Failed to post response with code %d: %.*s", response_api_code, (int)client.response_data->length,
-                    client.response_data->chars);
+        FATAL_ERROR("Failed to post response with code %d: " SV_FMT, response_api_code,
+                    SV_ARG(sv_on_arena(*client.response_data)));
     }
 }
 
@@ -607,7 +657,7 @@ int main(int argc, char *argv[]) {
 
         curl_set_default_options(&client);
 
-        curl_easy_setopt(client.handle, CURLOPT_URL, next_api_url.chars);
+        curl_easy_setopt(client.handle, CURLOPT_URL, next_api_url.items);
 
         const int next_api_code = perform_http(&client, NULL);
 
@@ -619,7 +669,7 @@ int main(int argc, char *argv[]) {
         const String invocation_id =
             cstr_copy_to_arena(&invocation_arena, get_response_header(&client, INVOCATION_ID_HEADER_NAME));
 
-        const StringView event_data_sv = (StringView){client.response_data->length, client.response_data->chars};
+        const StringView event_data_sv = sv_on_arena(*client.response_data);
         LOG_INFO("Received event: " SV_FMT, SV_ARG(event_data_sv));
 
         JsonValue *event_data;

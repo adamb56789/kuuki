@@ -37,9 +37,9 @@ typedef int64_t i64;
 #endif
 
 typedef struct Arena {
-    void *data;
+    void *items;
     size_t alignment;
-    size_t used;
+    size_t count;
     size_t capacity;
 } Arena;
 
@@ -62,19 +62,25 @@ void *arena_realloc(Arena *arena, void *old_ptr, size_t old_size, size_t new_siz
     } while (0)
 
 typedef struct StringView {
-    size_t length;
-    char *chars;
+    size_t count;
+    char *items;
 } StringView;
 
 typedef struct String {
-    size_t length;
-    char *chars;
+    size_t count;
+    char *items;
 } String;
 
 typedef struct {
     String name;
     String value;
 } StringKeyValue;
+
+typedef struct {
+    String *items;
+    size_t count;
+    size_t capacity;
+} StringArray;
 
 typedef struct {
     StringKeyValue *items;
@@ -90,7 +96,7 @@ typedef struct StringBuilder {
 } StringBuilder;
 
 #define SV_FMT "%.*s"
-#define SV_ARG(sv) (int)(sv).length, (sv).chars
+#define SV_ARG(sv) (int)(sv).count, (sv).items
 
 StringView sv_on_cstr(const char *cstr);
 String nts_on_cstr(const char *cstr);
@@ -114,6 +120,7 @@ StringBuilder *sb_append_cstr(StringBuilder *sb, const char *cstr);
 StringBuilder *sb_append_formatted(StringBuilder *sb, const char *format, ...) __attribute__((format(printf, 2, 3)));
 StringBuilder *sb_append_strftime(StringBuilder *sb, const char *format, const struct tm *tm);
 StringView sv_on_nts(String string);
+StringView sv_on_arena(Arena arena);
 
 #define MAP_PUT_NTS(arena, map, key, val)      \
     do {                                       \
@@ -169,26 +176,26 @@ Arena arena_create(const size_t capacity, const size_t alignment) {
 }
 
 void arena_destroy(Arena *arena) {
-    free(arena->data);
+    free(arena->items);
     *arena = (Arena){0};
 }
 
-void arena_clear(Arena *arena) { arena->used = 0; }
+void arena_clear(Arena *arena) { arena->count = 0; }
 
 void *arena_alloc(Arena *arena, const size_t size) {
-    const size_t offset = align_up(arena->used, arena->alignment);
+    const size_t offset = align_up(arena->count, arena->alignment);
 
     ARENA_ASSERT(offset <= arena->capacity && size <= arena->capacity - offset);
 
-    arena->used = offset + size;
-    return arena->data + offset;
+    arena->count = offset + size;
+    return arena->items + offset;
 }
 
 void *arena_alloc_unaligned(Arena *arena, const size_t size) {
-    ARENA_ASSERT(arena->used <= arena->capacity && size <= arena->capacity - arena->used);
+    ARENA_ASSERT(arena->count <= arena->capacity && size <= arena->capacity - arena->count);
 
-    void *new = arena->data + arena->used;
-    arena->used += size;
+    void *new = arena->items + arena->count;
+    arena->count += size;
     return new;
 }
 
@@ -196,19 +203,19 @@ void *arena_realloc(Arena *arena, void *old_ptr, const size_t old_size, const si
     if (new_size <= old_size) return old_ptr;
 
     // Arena has not grown so we can expand the existing allocation
-    if (arena->data + arena->used == old_ptr + old_size) {
-        ARENA_ASSERT(new_size - old_size <= arena->capacity - arena->used);
-        arena->used += new_size - old_size;
+    if (arena->items + arena->count == old_ptr + old_size) {
+        ARENA_ASSERT(new_size - old_size <= arena->capacity - arena->count);
+        arena->count += new_size - old_size;
         return old_ptr;
     }
 
-    const size_t offset = align_up(arena->used, arena->alignment);
+    const size_t offset = align_up(arena->count, arena->alignment);
 
     ARENA_ASSERT(offset <= arena->capacity && new_size <= arena->capacity - offset);
 
-    arena->used = offset + new_size;
+    arena->count = offset + new_size;
 
-    void *new_ptr = arena->data + offset;
+    void *new_ptr = arena->items + offset;
     memcpy(new_ptr, old_ptr, old_size);
     return new_ptr;
 }
@@ -218,17 +225,17 @@ StringView sv_on_cstr(const char *cstr) { return (StringView){strlen(cstr), (cha
 String nts_on_cstr(const char *cstr) { return (String){strlen(cstr), (char *)cstr}; }
 
 StringView sv_slice(const StringView sv, size_t start, size_t end) {
-    if (start > sv.length) start = sv.length;
-    if (end > sv.length) end = sv.length;
+    if (start > sv.count) start = sv.count;
+    if (end > sv.count) end = sv.count;
     if (end < start) end = start;
-    return (StringView){end - start, sv.chars + start};
+    return (StringView){end - start, sv.items + start};
 }
 
 StringView sv_copy_to_arena(Arena *arena, const StringView sv) {
     StringView dest = {0};
-    dest.chars = arena_alloc_unaligned(arena, sv.length);
-    memcpy(dest.chars, sv.chars, sv.length);
-    dest.length = sv.length;
+    dest.items = arena_alloc_unaligned(arena, sv.count);
+    memcpy(dest.items, sv.items, sv.count);
+    dest.count = sv.count;
     return dest;
 }
 
@@ -236,12 +243,12 @@ String cstr_copy_to_arena(Arena *arena, const char *cstr) {
     const StringView on_cstr = sv_on_cstr(cstr);
 
     StringView sv = {0};
-    sv.chars = arena_alloc_unaligned(arena, on_cstr.length + 1);
-    memcpy(sv.chars, on_cstr.chars, on_cstr.length);
-    sv.chars[on_cstr.length] = 0;
-    sv.length = on_cstr.length;
+    sv.items = arena_alloc_unaligned(arena, on_cstr.count + 1);
+    memcpy(sv.items, on_cstr.items, on_cstr.count);
+    sv.items[on_cstr.count] = 0;
+    sv.count = on_cstr.count;
 
-    return (String){sv.length, sv.chars};
+    return (String){sv.count, sv.items};
 }
 
 String nts_create_formatted(Arena *arena, const char *format, ...) {
@@ -254,42 +261,42 @@ String nts_create_formatted(Arena *arena, const char *format, ...) {
     const int len = vsnprintf(NULL, 0, format, args_copy);
     va_end(args_copy);
 
-    dest.chars = arena_alloc_unaligned(arena, len + 1);
-    vsnprintf(dest.chars, len + 1, format, args);
+    dest.items = arena_alloc_unaligned(arena, len + 1);
+    vsnprintf(dest.items, len + 1, format, args);
 
     va_end(args);
 
-    dest.length = len;
+    dest.count = len;
     return dest;
 }
 
 void sv_chop_left(StringView *sv, const size_t n) {
-    const size_t chop_amount = n > sv->length ? sv->length : n;
-    sv->chars += chop_amount;
-    sv->length -= chop_amount;
+    const size_t chop_amount = n > sv->count ? sv->count : n;
+    sv->items += chop_amount;
+    sv->count -= chop_amount;
 }
 
 void nts_chop_left(String *s, const size_t n) {
-    const size_t chop_amount = n > s->length ? s->length : n;
-    s->chars += chop_amount;
-    s->length -= chop_amount;
+    const size_t chop_amount = n > s->count ? s->count : n;
+    s->items += chop_amount;
+    s->count -= chop_amount;
 }
 
 bool sv_equals(const StringView sv1, const StringView sv2) {
-    if (sv1.length != sv2.length) return false;
+    if (sv1.count != sv2.count) return false;
 
-    for (size_t i = 0; i < sv1.length; ++i) {
-        if (sv1.chars[i] != sv2.chars[i]) return false;
+    for (size_t i = 0; i < sv1.count; ++i) {
+        if (sv1.items[i] != sv2.items[i]) return false;
     }
 
     return true;
 }
 
 bool nts_equals(const String s1, const String s2) {
-    if (s1.length != s2.length) return false;
+    if (s1.count != s2.count) return false;
 
-    for (size_t i = 0; i < s1.length; ++i) {
-        if (s1.chars[i] != s2.chars[i]) return false;
+    for (size_t i = 0; i < s1.count; ++i) {
+        if (s1.items[i] != s2.items[i]) return false;
     }
 
     return true;
@@ -299,10 +306,10 @@ StringBuilder sb_create_and_borrow_arena(Arena *arena) {
     const StringBuilder sb = {
         .arena = arena,
         .length = 0,
-        .capacity = arena->capacity - arena->used,
-        .chars = arena->data + arena->used,
+        .capacity = arena->capacity - arena->count,
+        .chars = arena->items + arena->count,
     };
-    arena->capacity = arena->used;
+    arena->capacity = arena->count;
     return sb;
 }
 
@@ -313,7 +320,7 @@ StringView sb_complete_and_release_arena(StringBuilder *sb) {
     const StringView sv = {sb->length, sb->chars};
 
     sb->arena->capacity += sb->capacity;
-    sb->arena->used += sb->length;
+    sb->arena->count += sb->length;
     sb->capacity = 0;
     sb->length = 0;
     return sv;
@@ -329,7 +336,7 @@ String sb_complete_as_nts_and_release_arena(StringBuilder *sb) {
     const String str = {sb->length - 1, sb->chars};
 
     sb->arena->capacity += sb->capacity;
-    sb->arena->used += sb->length;
+    sb->arena->count += sb->length;
     sb->capacity = 0;
     sb->length = 0;
     return str;
@@ -342,9 +349,9 @@ StringBuilder *sb_append_char(StringBuilder *sb, const char c) {
 }
 
 StringBuilder *sb_append_sv(StringBuilder *sb, const StringView sv) {
-    ARENA_ASSERT(sb->length + sv.length <= sb->capacity);
-    memcpy(sb->chars + sb->length, sv.chars, sv.length);
-    sb->length += sv.length;
+    ARENA_ASSERT(sb->length + sv.count <= sb->capacity);
+    memcpy(sb->chars + sb->length, sv.items, sv.count);
+    sb->length += sv.count;
     return sb;
 }
 
@@ -386,7 +393,9 @@ StringBuilder *sb_append_strftime(StringBuilder *sb, const char *format, const s
     return sb;
 }
 
-StringView sv_on_nts(const String string) { return (StringView){string.length, string.chars}; }
+StringView sv_on_nts(const String string) { return (StringView){string.count, string.items}; }
+
+StringView sv_on_arena(const Arena arena) { return (StringView){arena.count, (char *)arena.items}; }
 
 #endif  // DS_IMPLEMENTATION
 #endif  // DS_H

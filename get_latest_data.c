@@ -87,7 +87,7 @@ int get_devices_by_user(Devices *devices, const char *user_id) {
         String device_id = *pk;
         nts_chop_left(&device_id, 7);
 
-        CHECK(device_id.length < 1, return 1, "invalid device_id, PK: " SV_FMT, SV_ARG((*pk)));
+        CHECK(device_id.count < 1, return 1, "invalid device_id, PK: " SV_FMT, SV_ARG((*pk)));
 
         const String *location = ddb_get_string(item, "location");
         CHECK(!location, return 1, "Missing location for device: " SV_FMT, SV_ARG(device_id));
@@ -100,8 +100,8 @@ int get_devices_by_user(Devices *devices, const char *user_id) {
 }
 
 typedef struct {
-    double humidity;
-    double temperature;
+    float humidity;
+    float temperature;
     u64 timestamp_ms;
     String location;
 } Measurement;
@@ -141,8 +141,8 @@ int get_latest_measurement(Measurement *measurement, const String device_id) {
         return -1;
     }
 
-    measurement->humidity = *humidity;
-    measurement->temperature = *temperature;
+    measurement->humidity = (float)*humidity;
+    measurement->temperature = (float)*temperature;
     measurement->timestamp_ms = (u64)*timestamp;
     return 0;
 }
@@ -224,10 +224,10 @@ LambdaResponse handler(Arena *global_arena, Arena *invocation_arena, const HttpC
     }
 
     const String *user_id = jsonobj_get_string_s(query_string_params, "user");
-    if (!user_id || user_id->length < 1) return create_response(400, nts_on_cstr("'user' must be specified"));
+    if (!user_id || user_id->count < 1) return create_response(400, nts_on_cstr("'user' must be specified"));
 
     Devices devices = {0};
-    if (get_devices_by_user(&devices, user_id->chars) != 0) return internal_error_response();
+    if (get_devices_by_user(&devices, user_id->items) != 0) return internal_error_response();
 
     Measurements measurements = {0};
     for (int i = 0; i < devices.count; ++i) {

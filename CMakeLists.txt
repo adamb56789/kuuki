@@ -5,27 +5,20 @@ set(CMAKE_C_STANDARD 11)
 
 string(APPEND CMAKE_C_FLAGS_RELEASE " -march=x86-64-v3")
 
-add_executable(ds_tests ds.h tests/ds_tests.c)
-add_executable(get_latest_data_local lambda_runtime.h tests/get_latest_data_local.c)
+# Tests for header libraries
+foreach (target ds json)
+    add_executable(${target} tests/${target}_tests.c)
+    target_compile_options(${target} PRIVATE
+            -Werror=attribute-warning
+            -Werror=format
+            -Werror=incompatible-pointer-types
+    )
+endforeach ()
 
-add_executable(json json.h tests/json_tests.c)
-target_compile_options(json PRIVATE
-        -Werror=attribute-warning
-        -Werror=format
-        -Werror=incompatible-pointer-types
-)
-
-add_executable(get_latest_data get_latest_data.c)
+# Compile and package Lambdas
 
 find_package(CURL REQUIRED)
-target_link_libraries(get_latest_data PRIVATE CURL::libcurl)
-target_link_libraries(get_latest_data_local PRIVATE CURL::libcurl)
-
-target_compile_options(get_latest_data PRIVATE
-        -Werror=attribute-warning
-        -Werror=format
-        -Werror=incompatible-pointer-types
-)
+find_package(LibLZMA REQUIRED)
 
 function(package_lambda target)
     set(package_dir "${CMAKE_BINARY_DIR}/packages/${target}")
@@ -43,4 +36,21 @@ function(package_lambda target)
     )
 endfunction()
 
-package_lambda(get_latest_data)
+foreach (lambda get_latest_data aggregate_data)
+    add_executable(${lambda} ${lambda}.c)
+    target_link_libraries(${lambda} PRIVATE CURL::libcurl PRIVATE LibLZMA::LibLZMA)
+    target_compile_options(${lambda} PRIVATE
+            -Werror=attribute-warning
+            -Werror=format
+            -Werror=incompatible-pointer-types
+    )
+    package_lambda(${lambda})
+
+    add_executable(${lambda}_local local/${lambda}_local.c)
+    target_link_libraries(${lambda}_local PRIVATE CURL::libcurl PRIVATE LibLZMA::LibLZMA)
+    target_compile_options(${lambda}_local PRIVATE
+            -Werror=attribute-warning
+            -Werror=format
+            -Werror=incompatible-pointer-types
+    )
+endforeach ()

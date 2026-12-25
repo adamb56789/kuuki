@@ -127,7 +127,7 @@ static void test_json_build_generate() {
                 json_string(sb_complete_as_nts_and_release_arena(&sb)));
     }
 
-    LOG_INFO("Arena used %zu bytes", arena.used);
+    LOG_INFO("Arena used %zu bytes", arena.count);
 
     String json_string;
     const enum JsonError err = json_generate(&arena, &json_string, &root_val);
@@ -135,8 +135,8 @@ static void test_json_build_generate() {
 
     LOG_INFO("Generated JSON: " SV_FMT, SV_ARG(json_string));
 
-    assert(json_string.length == strlen(TEST_JSON_STRING));
-    assert(memcmp(json_string.chars, TEST_JSON_STRING, json_string.length) == 0);
+    assert(json_string.count == strlen(TEST_JSON_STRING));
+    assert(memcmp(json_string.items, TEST_JSON_STRING, json_string.count) == 0);
 
     const double *six_seven = jsonobj_get_number_s(root_obj, "67");
     assert(six_seven);
@@ -260,7 +260,7 @@ static void test_json_lexer_numbers() {
         assert(err == JSON_OK);
         assert(t.kind == JSON_KIND_NUMBER);
         assert(t.number == test.expected_number);
-        assert(sv.length == test.expected_length_remaining);
+        assert(sv.count == test.expected_length_remaining);
     }
 
     const char fail_cases[][10] = {
@@ -474,7 +474,7 @@ static void test_json_parse() {
         StringView test_string = sv_on_cstr(TEST_JSON_STRING);
         const enum JsonError err = json_parse(&arena, &v, &error_message, test_string);
         if (err != JSON_OK) {
-            assert(error_message.length > 0);
+            assert(error_message.count > 0);
             LOG_ERROR(SV_FMT, SV_ARG(error_message));
             assert(0);
         }
@@ -524,7 +524,7 @@ static void test_json_parse_errors() {
     };
 
     for (int i = 0; i < sizeof(cases) / sizeof(struct TestCase); ++i) {
-        error_message.length = 0;
+        error_message.count = 0;
         const StringView sv = sv_on_cstr(cases[i].input);
         err = json_parse(&arena, &v, &error_message, sv);
         if (err != cases[i].expected_error) {
@@ -572,7 +572,7 @@ static void test_json_parse_twitter(const int test_runs) {
             LOG_ERROR(SV_FMT, SV_ARG(error_message));
             assert(0);
         }
-        if (test_runs == 1) { LOG_INFO("Arena used %zu bytes", arena.used); }
+        if (test_runs == 1) { LOG_INFO("Arena used %zu bytes", arena.count); }
         arena_clear(&arena);
         arena_clear(&arena);
     }
