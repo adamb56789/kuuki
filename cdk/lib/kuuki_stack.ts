@@ -8,10 +8,17 @@ import {Bucket} from "aws-cdk-lib/aws-s3";
 import {Schedule, ScheduleExpression, ScheduleTargetInput} from "aws-cdk-lib/aws-scheduler";
 import {LambdaInvoke} from "aws-cdk-lib/aws-scheduler-targets";
 import {Queue} from "aws-cdk-lib/aws-sqs";
+import {Topic} from "aws-cdk-lib/aws-sns";
+import {ComparisonOperator} from "aws-cdk-lib/aws-cloudwatch";
+import {SnsAction} from "aws-cdk-lib/aws-cloudwatch-actions";
 
 export class KuukiStack extends Stack {
+    private alarmTopic: Topic;
+
     constructor(scope: Construct, id: string, props?: StackProps) {
         super(scope, id, props);
+
+        this.alarmTopic = new Topic(this, 'alarmTopic', {topicName: "EmailAdminAlarms"});
 
         const userDeviceTable = new TableV2(this, "UserDeviceTable", {
             tableName: "UserDevice",
@@ -78,27 +85,38 @@ export class KuukiStack extends Stack {
         measurementsTable.grantReadData(aggregateDataLambda);
         aggregationBucket.grantReadWrite(aggregateDataLambda);
 
-        const enabled = false; // TODO enable
-
+        // Monthly schedule runs at 1 AM, giving time for data from the last of the past month to come in late.
+        // Yearly schedule runs at 12 PM, giving time for the monthly run to complete and have potentially failed and been fixed.
         new Schedule(this, "monthlyAggregationSchedule", {
             scheduleName: "KuukiMonthlyAggregation",
             schedule: ScheduleExpression.cron({day: "1", hour: "1", minute: "0"}),
             target: new LambdaInvoke(aggregateDataLambda, {
-                input: ScheduleTargetInput.fromObject({frequency: "monthly"}),
+                input: ScheduleTargetInput.fromObject({
+                    frequency: "monthly",
+                    scheduledTime: "<aws.scheduler.scheduled-time>"
+                }),
                 maxEventAge: Duration.hours(23),
                 deadLetterQueue: aggregateDataDlq,
             }),
-            enabled,
         });
         new Schedule(this, "yearlyAggregationSchedule", {
             scheduleName: "KuukiYearlyAggregation",
-            schedule: ScheduleExpression.cron({month: "1", day: "1", hour: "1", minute: "0"}),
+            schedule: ScheduleExpression.cron({month: "1", day: "1", hour: "12", minute: "0"}),
             target: new LambdaInvoke(aggregateDataLambda, {
-                input: ScheduleTargetInput.fromObject({frequency: "yearly"}),
+                input: ScheduleTargetInput.fromObject({
+                    frequency: "yearly",
+                    scheduledTime: "<aws.scheduler.scheduled-time>"
+                }),
                 maxEventAge: Duration.hours(12),
                 deadLetterQueue: aggregateDataDlq,
             }),
-            enabled,
         });
+
+        aggregateDataLambda.metricErrors().createAlarm(this, "aggregateDataLambdaErrors", {
+            alarmName: "KuukiAggregateData-Lambda-Errors",
+            comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+            evaluationPeriods: 1,
+            threshold: 1,
+        }).addAlarmAction(new SnsAction(this.alarmTopic));
     }
 }

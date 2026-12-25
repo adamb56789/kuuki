@@ -576,6 +576,25 @@ int s3_put_object(Arena *arena, const HttpClient *client, const S3PutObjectReque
     return 0;
 }
 
+int s3_get_object(Arena *arena, const HttpClient *client, const String bucket, const String key) {
+    struct curl_slist *headers = curl_set_s3_options(client, NULL);
+
+    const String url = nts_create_formatted(arena, "https://" SV_FMT ".s3.eu-west-1.amazonaws.com/" SV_FMT,
+                                            SV_ARG(bucket), SV_ARG(key));
+
+    curl_easy_setopt(client->handle, CURLOPT_URL, url.items);
+
+    const int http_code = perform_http(client, headers);
+    const Arena response = *client->response_data;
+    if (http_code == 404) {
+        LOG_WARN("GetObject returned code %d: " SV_FMT, http_code, SV_ARG(sv_on_arena(response)));
+        return http_code;
+    }
+    CHECK(http_code != 200, return http_code, "GetObject returned code %d: " SV_FMT, http_code,
+          SV_ARG(sv_on_arena(response)));
+    return 0;
+}
+
 #endif  // LAMBDA_RUNTIME_IMPLEMENTATION
 
 // Baseline memory use seems to be about 25 MiB

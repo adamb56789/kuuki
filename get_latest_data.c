@@ -216,6 +216,7 @@ LambdaResponse handler(Arena *global_arena, Arena *invocation_arena, const HttpC
     arena = invocation_arena;
     client = http_client;
 
+    CHECK(event->type != JSON_OBJECT, return internal_error_response(), "Input was not a JSON object");
     const JsonObject *query_string_params = jsonobj_get_object_s(&event->object, "queryStringParameters");
     const String *api_key = jsonobj_get_string_s(query_string_params, "api_key");
 

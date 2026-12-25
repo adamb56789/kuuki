@@ -14,9 +14,17 @@ int main(int argc, char *argv[]) {
     Arena invocation_arena = arena_create(64 * 1024 * 1024, 8);
     const HttpClient http_client = init_http_client(&global_arena, &env, 8 * 1024 * 1024);
 
-    const char *input = JSON_STR({"rawPath" : "/", "queryStringParameters" : {"user" : "adam", "api_key" : "key"}});
+    const char *input = JSON_STR({"frequency" : "yearly", "scheduledTime": "2027-01-01T12:00:00Z"});
     JsonValue *event;
     json_parse(&invocation_arena, &event, NULL, sv_on_cstr(input));
 
-    handler(&global_arena, &invocation_arena, &http_client, event);
+    const LambdaResponse response = handler(&global_arena, &invocation_arena, &http_client, event);
+
+    String str;
+    if (response.ok) {
+        json_generate_pretty(&invocation_arena, &str, &response.value, 4);
+    } else {
+        str = response.error_message;
+    }
+    LOG_INFO("Lambda response: "SV_FMT, SV_ARG(str));
 }
