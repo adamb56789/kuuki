@@ -45,12 +45,4 @@ foreach (lambda get_latest_data aggregate_data)
             -Werror=incompatible-pointer-types
     )
     package_lambda(${lambda})
-
-    add_executable(${lambda}_local local/${lambda}_local.c)
-    target_link_libraries(${lambda}_local PRIVATE CURL::libcurl PRIVATE LibLZMA::LibLZMA)
-    target_compile_options(${lambda}_local PRIVATE
-            -Werror=attribute-warning
-            -Werror=format
-            -Werror=incompatible-pointer-types
-    )
 endforeach ()

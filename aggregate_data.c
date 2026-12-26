@@ -1,16 +1,13 @@
 #define DS_IMPLEMENTATION
 #include "ds.h"
 #define JSON_IMPLEMENTATION
+#include <lzma.h>
+
 #include "json.h"
 
 // Lambda config
-// #define CURL_DEBUG
 #define LAMBDA_RUNTIME_IMPLEMENTATION
-#ifndef LAMBDA_RUN_LOCAL
 #define LAMBDA_RUNTIME_MAIN
-#endif
-#include <lzma.h>
-
 #define LAMBDA_GLOBAL_ARENA_CAPACITY (1 * 1024 * 1024)
 #define LAMBDA_INVOCATION_ARENA_CAPACITY (32 * 1024 * 1024)
 #define LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE (8 * 1024 * 1024)
@@ -25,7 +22,7 @@ static const int XZ_LEVEL = 4;
 // Check we have enough memory
 COMPILE_TIME_ASSERT(128 * 1024 * 1024 >
                         (LAMBDA_BASELINE_MEMORY_USE + LAMBDA_GLOBAL_ARENA_CAPACITY + LAMBDA_INVOCATION_ARENA_CAPACITY +
-                         LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE + XZ_MEMORY_LIMIT),
+                         LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE + XZ_MEMORY_LIMIT + 1 * 1024 * 1024),
                     aggregate_data);
 
 static Arena *arena;
@@ -86,41 +83,60 @@ static int get_devices_by_user(StringArray *devices, const char *user_id) {
     return 0;
 }
 
-static int get_xz_uncompressed_size(const u8 *input, const size_t input_size, u64 *uncompressed_size) {
-    if (input_size < LZMA_STREAM_HEADER_SIZE) return 1;
+static String get_month_key(const String device, const int year, const int month) {
+    return nts_create_formatted(arena, SV_FMT "/%d/%d.kk.xz", SV_ARG(device), year, month);
+}
 
-    lzma_stream_flags footer;
-    lzma_ret ret = lzma_stream_footer_decode(&footer, input + input_size - LZMA_STREAM_HEADER_SIZE);
-    CHECK(ret != LZMA_OK, return 1, "Failed to decode LZMA footer: %d", ret);
+static String get_year_key(const String device, const int year) {
+    return nts_create_formatted(arena, SV_FMT "/%d.kk.xz", SV_ARG(device), year);
+}
 
-    const u64 index_size = footer.backward_size;
-    CHECK(index_size > input_size - 2 * LZMA_STREAM_HEADER_SIZE, return 1,
-          "Unexpected LZMA index size: %lu. Input size: %zu", index_size, index_size);
+typedef struct {
+    lzma_stream stream;
+    u8 *out;
+} Compressor;
 
-    const size_t index_offset = input_size - LZMA_STREAM_HEADER_SIZE - index_size;
-
-    lzma_index *index = NULL;
-    u64 memlimit = XZ_MEMORY_LIMIT;
-    size_t in_pos = 0;
-    ret = lzma_index_buffer_decode(&index, &memlimit, NULL, input + index_offset, &in_pos, index_size);
-    CHECK(ret != LZMA_OK, return 1, "Failed to decode LZMA index: %d", ret);
-
-    *uncompressed_size = lzma_index_uncompressed_size(index);
-    lzma_index_end(index, NULL);
+static int compressor_init(Compressor *compressor, u8 *out, const size_t out_max_size) {
+    lzma_stream stream = LZMA_STREAM_INIT;
+    const lzma_ret ret = lzma_easy_encoder(&stream, XZ_LEVEL, LZMA_CHECK_CRC64);
+    CHECK(ret != LZMA_OK, return 1, "Failed to initialize lzma encoder: %d", ret);
+    stream.next_out = out;
+    stream.avail_out = out_max_size;
+    compressor->stream = stream;
+    compressor->out = out;
     return 0;
 }
 
-static int encode_xz(const u8 *in, const size_t in_size, u8 **out, size_t *out_size) {
-    const size_t out_buffer_size = lzma_stream_buffer_bound(in_size);
-    *out = arena_alloc(arena, out_buffer_size);
-    *out_size = 0;
-    const lzma_ret ret =
-        lzma_easy_buffer_encode(XZ_LEVEL, LZMA_CHECK_CRC64, NULL, in, in_size, *out, out_size, out_buffer_size);
-    CHECK(ret != LZMA_OK, return 1, "LZMA encode failed: %d", ret);
+static void compressor_free(Compressor *compressor) { lzma_end(&compressor->stream); }
+
+static int compressor_run(Compressor *compressor, const u8 *in, const size_t in_size) {
+    compressor->stream.next_in = in;
+    compressor->stream.avail_in = in_size;
+    if (lzma_code(&compressor->stream, LZMA_RUN) == LZMA_OK) return 0;
+    compressor_free(compressor);
+    return 1;
+}
+
+static int compressor_finish(Compressor *compressor) {
+    while (true) {
+        const lzma_ret ret = lzma_code(&compressor->stream, LZMA_FINISH);
+        if (ret == LZMA_STREAM_END) break;
+        CHECK(ret != LZMA_OK, compressor_free(compressor); return 1, "Unexpected LZMA code %d during LZMA_FINISH", ret);
+    }
+    compressor_free(compressor);
     return 0;
 }
 
-static int decode_xz(const u8 *in, const size_t in_size, u8 *out, size_t *out_size, const size_t out_capacity) {
+static int compress_buffer(const u8 *in, const size_t in_size, u8 *out, size_t *out_size, const size_t out_capacity) {
+    Compressor compressor;
+    if (compressor_init(&compressor, out, out_capacity)) return 1;
+    if (compressor_run(&compressor, in, in_size)) return 1;
+    if (compressor_finish(&compressor)) return 1;
+    *out_size = compressor.stream.total_out;
+    return 0;
+}
+
+static int uncompress_buffer(const u8 *in, const size_t in_size, u8 *out, size_t *out_size, const size_t out_capacity) {
     u64 memlimit = XZ_MEMORY_LIMIT;
     size_t in_pos = 0;
     const lzma_ret ret =
@@ -130,14 +146,6 @@ static int decode_xz(const u8 *in, const size_t in_size, u8 *out, size_t *out_si
           in_pos);
 
     return 0;
-}
-
-static String get_month_key(const String device, const int year, const int month) {
-    return nts_create_formatted(arena, SV_FMT "/%d/%d.kk.xz", SV_ARG(device), year, month);
-}
-
-static String get_year_key(const String device, const int year) {
-    return nts_create_formatted(arena, SV_FMT "/%d.kk.xz", SV_ARG(device), year);
 }
 
 static int load_from_table_to_s3(String device, TimeWindow time_window) {
@@ -197,9 +205,9 @@ static int load_from_table_to_s3(String device, TimeWindow time_window) {
     }
 
     LOG_INFO("Compressing data");
-    u8 *out;
+    u8 out[1 * 1024 * 1024];
     size_t out_size;
-    CHECK(encode_xz(data, data_size, &out, &out_size), return 1, "Failed to compress data");
+    if (compress_buffer(data, data_size, out, &out_size, sizeof(out))) return 1;
 
     const String key = get_month_key(device, time_window.year, time_window.month);
     const S3PutObjectRequest put_object_request = {
@@ -218,9 +226,13 @@ static int load_from_table_to_s3(String device, TimeWindow time_window) {
 }
 
 static int combine_months_in_s3(const String device, const int year) {
-    const size_t data_buffer_capacity = 2 * 1024 * 1024;
-    u8 *data = arena_alloc(arena, data_buffer_capacity);
-    size_t combined_data_size = 0;
+    u8 decode_buffer[1 * 1024 * 1024];
+
+    u8 out[1 * 1024 * 1024];
+    Compressor compressor;
+    compressor_init(&compressor, out, sizeof(out));
+
+    size_t decoded_bytes_total = 0;
     for (int month = 1; month <= 12; ++month) {
         const String key = get_month_key(device, year, month);
 
@@ -231,29 +243,31 @@ static int combine_months_in_s3(const String device, const int year) {
             LOG_WARN("File not found: " SV_FMT, SV_ARG(key));
             continue;
         }
-        CHECK(code, return 1, "Failed to download: " SV_FMT, SV_ARG(key));
+        CHECK(code, goto error, "Failed to download: " SV_FMT, SV_ARG(key));
 
-        if (decode_xz(client->response_data->items, client->response_data->count, data, &combined_data_size,
-                      data_buffer_capacity)) {
-            return 1;
+        size_t buffer_used = 0;
+        if (uncompress_buffer(client->response_data->items, client->response_data->count, decode_buffer, &buffer_used,
+                              sizeof(decode_buffer))) {
+            goto error;
         }
+        decoded_bytes_total += buffer_used;
+
+        if (compressor_run(&compressor, decode_buffer, buffer_used)) return 1;
     }
 
-    if (combined_data_size == 0) {
+    if (compressor_finish(&compressor)) return 1;
+
+    if (decoded_bytes_total == 0) {
         LOG_WARN("Found no data for device: " SV_FMT, SV_ARG(device));
         return 0;
     }
-
-    u8 *out;
-    size_t out_size;
-    if (encode_xz(data, combined_data_size, &out, &out_size)) return 1;
 
     const String key = get_year_key(device, year);
     const S3PutObjectRequest put_object_request = {
         .bucket = nts_on_cstr("kuuki-aggregated-data"),
         .key = key,
         .data = out,
-        .data_size = out_size,
+        .data_size = compressor.stream.total_out,
         .storage_class = OPTIONAL(nts_on_cstr("STANDARD_IA")),
     };
 
@@ -262,6 +276,9 @@ static int combine_months_in_s3(const String device, const int year) {
     LOG_INFO("Completed upload");
 
     return 0;
+error:
+    compressor_free(&compressor);
+    return 1;
 }
 
 LambdaResponse failure_response() { return lambda_failed("UnexpectedError", nts_on_cstr("UnexpectedError")); }
@@ -324,5 +341,3 @@ LambdaResponse handler(Arena *global_arena, Arena *invocation_arena, const HttpC
     LOG_INFO("arena used %zu/%zu bytes", arena->count, arena->capacity);
     return lambda_ok(json_string(nts_on_cstr("OK")));
 }
-
-// TODO better way of running lambdas locally

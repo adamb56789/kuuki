@@ -11,6 +11,7 @@
 #define CURL_DISABLE_TYPECHECK
 #endif
 #include <curl/curl.h>
+#include <unistd.h>
 
 // #define CURL_DEBUG
 
@@ -617,8 +618,9 @@ int s3_get_object(Arena *arena, const HttpClient *client, const String bucket, c
 #define LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE (8 * 1024 * 1024)
 #endif  // LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE
 
-static void send_lambda_response(Arena *arena, const HttpClient client, const char *lambda_runtime_endpoint,
-                                 const String request_id, const String invocation_id, LambdaResponse result) {
+// Returns true if the invocation succeeded, false if it failed.
+// result.ok can still fail on JSON serialization error.
+static bool create_response_data(Arena *arena, LambdaResponse result, String *response_data, int pretty) {
     JsonValue response_json;
     if (result.ok) {
         response_json = result.value;
@@ -629,20 +631,26 @@ static void send_lambda_response(Arena *arena, const HttpClient client, const ch
         response_json = json_object(error_object);
     }
 
-    String response_data;
-    const enum JsonError generate_error = json_generate(arena, &response_data, &response_json);
+    const enum JsonError generate_error = json_generate_pretty(arena, response_data, &response_json, pretty);
     if (generate_error != JSON_OK) {
         LOG_ERROR("Failed to serialize Lambda response to JSON: %s", json_error_get_message(generate_error));
-        response_data =
+        *response_data =
             nts_on_cstr(JSON_STR({"errorType" : "InternalServerError", "errorMessage" : "Internal Server Error"}));
-        result.ok = false;
+        return false;
     }
+    return result.ok;
+}
+
+static void send_lambda_response(Arena *arena, const HttpClient client, const char *lambda_runtime_endpoint,
+                                 const String request_id, const String invocation_id, LambdaResponse result) {
+    String response_data;
+    const bool ok = create_response_data(arena, result, &response_data, 0);
 
     curl_set_default_options(&client);
 
     const String response_url =
         nts_create_formatted(arena, "http://%s/2018-06-01/runtime/invocation/" SV_FMT "/%s", lambda_runtime_endpoint,
-                             SV_ARG(request_id), result.ok ? "response" : "error");
+                             SV_ARG(request_id), ok ? "response" : "error");
     curl_easy_setopt(client.handle, CURLOPT_URL, response_url.items);
 
     const String invocation_id_header =
@@ -665,7 +673,40 @@ int main(int argc, char *argv[]) {
 
     Arena global_arena = arena_create(LAMBDA_GLOBAL_ARENA_CAPACITY, 8);
     Arena invocation_arena = arena_create(LAMBDA_INVOCATION_ARENA_CAPACITY, 8);
-    HttpClient client = init_http_client(&global_arena, &env, LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE);
+    const HttpClient client = init_http_client(&global_arena, &env, LAMBDA_RUNTIME_HTTP_CLIENT_RESPONSE_BUFFER_SIZE);
+
+    // If running locally
+    if (!getenv("_HANDLER")) {
+        if (!argv[1]) FATAL_ERROR("Input path not specified");
+
+        FILE *file = fopen(argv[1], "rb");
+        if (!file) {
+            perror("fopen");
+            return 1;
+        }
+
+        char buffer[1 * 1024 * 1024];
+        const size_t ret = fread(buffer, 1, sizeof(buffer), file);
+        if (ferror(file)) {
+            perror("fread");
+            return 1;
+        }
+
+        const StringView event_data_sv = {ret, buffer};
+
+        JsonValue *event_data;
+        String error_message;
+        const enum JsonError json_error = json_parse(&invocation_arena, &event_data, &error_message, event_data_sv);
+
+        if (json_error != JSON_OK) FATAL_ERROR("Failed to parse Lambda event data: " SV_FMT, SV_ARG(error_message));
+
+        const LambdaResponse result = handler(&global_arena, &invocation_arena, &client, event_data);
+
+        String response_data;
+        create_response_data(&invocation_arena, result, &response_data, 4);
+        LOG_INFO(SV_FMT, SV_ARG(response_data));
+        return 0;
+    }
 
     const char *lambda_runtime_endpoint = get_env_or_fatal("AWS_LAMBDA_RUNTIME_API");
     const String next_api_url =
